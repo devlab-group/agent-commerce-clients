@@ -91,9 +91,10 @@ again, and the amount (USDC base units, 6 decimals) must not exceed `max_per_cal
 against `max_per_day`. A refusal raises `AgentCommerceError` before a signature exists. The model calling a tool cannot
 change any limit.
 
-Each invocation sends at most one request with `PAYMENT-SIGNATURE` and does not retry it. After signing, the reserved
-amount remains in the daily total even if the gateway rejects the payment, because the client cannot always tell whether
-funds moved.
+Each invocation sends at most one request with `PAYMENT-SIGNATURE` and does not retry it. When a resource requires a
+payment identifier (x402's `payment-identifier` extension), the client adds a new random `id` to each payment. After
+signing, the reserved amount remains in the daily total even if the gateway rejects the payment, because the client
+cannot always tell whether funds moved.
 
 To share the daily counter between processes, pass a `spend_store` with an atomic `add` method:
 
@@ -131,8 +132,8 @@ as `INPUT_INVALID`, an x402 reason such as `invalid_payload`, or a valid transac
 
 ## Not supported
 
-MPP, Solana and NEAR rails, the MCP transport, resources that need an AP2 mandate or other authorization, wallet key
-storage and proxy environment variables. Requests do not follow redirects.
+MPP, Solana and NEAR rails, ACP and UCP checkout, the MCP transport, resources that need an AP2 mandate or other
+authorization, wallet key storage and proxy environment variables. Requests do not follow redirects.
 
 ## x402 library defaults
 

@@ -315,6 +315,39 @@ describe('payment offers', () => {
   });
 });
 
+describe('payment identifier', () => {
+  const declare = (declaration: unknown): MockResponse => ({
+    status: 402,
+    challenge: { ...fixture('payment-required.json'), extensions: { 'payment-identifier': declaration } },
+  });
+  const echoed = (requests: Recorded[]) =>
+    signed(requests).map((request) => {
+      const header = request.headers.get('payment-signature') ?? '';
+      return JSON.parse(Buffer.from(header, 'base64').toString('utf8')).extensions['payment-identifier'];
+    });
+
+  it('gives each payment its own id, whatever the gateway suggests', async () => {
+    // ACG answers a repeated id with the stored response of the earlier purchase
+    const challenge = declare({ info: { required: true, id: 'chosen_by_the_gateway' } });
+    const mock = scripted([challenge, PAY[1]!, challenge, PAY[1]!]);
+    const c = client({ fetch: mock.fetch });
+    await c.invoke('report', {});
+    await c.invoke('report', {});
+    const ids = new Set(echoed(mock.requests).map((extension) => extension.info.id));
+    ids.delete('chosen_by_the_gateway');
+    expect(ids.size).toBe(2);
+  });
+
+  it.each([['required'], [['info']], [{}], [{ info: 'required' }], [{ info: ['required'] }], [{ info: { required: 'true' } }]])(
+    'echoes the malformed declaration %j as is and pays',
+    async (declaration) => {
+      const mock = scripted([declare(declaration), PAY[1]!]);
+      expect((await client({ fetch: mock.fetch }).invoke('report', {})).status).toBe(200);
+      expect(echoed(mock.requests)).toEqual([declaration]);
+    },
+  );
+});
+
 describe('requests', () => {
   it('encodes the resource id and does not follow redirects', async () => {
     const mock = scripted([{ status: 200, body: {} }]);

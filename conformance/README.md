@@ -7,28 +7,32 @@ scenario in either runner is a bug.
 ## Fixtures
 
 `fixtures/` holds gateway responses recorded from `@devlab.group/agent-commerce` 2.7.1 configured for Base Sepolia
-(remote facilitator, Circle USDC), plus derived and synthetic entries:
+(remote facilitator, Circle USDC), plus derived and synthetic entries. The payment identifier and MPP fixtures were
+recorded from 2.15.0 with the same setup:
 
-| File                                | Source                                                                          |
-| ----------------------------------- | ------------------------------------------------------------------------------- |
-| `resources.json`                    | Recorded `GET /api/resources`, plus synthetic `mpp_only` and `no_schema`        |
-| `payment-required.json`             | Recorded `PAYMENT-REQUIRED` header, base64-decoded                              |
-| `payment-required-body.json`        | Recorded 402 body                                                               |
-| `payment-required-rejected.json`    | Recorded `PAYMENT-REQUIRED` after an invalid `PAYMENT-SIGNATURE`                |
-| `payment-rejected-body.json`        | Recorded body of that refusal                                                   |
-| `payment-required-sepolia.json`     | Derived: offer moved to Ethereum Sepolia (`eip155:11155111`)                    |
-| `payment-required-multi.json`       | Derived: a Base mainnet offer placed before the Base Sepolia one                |
-| `payment-required-wrong-asset.json` | Derived: the Base Sepolia offer in a token other than USDC                      |
-| `payment-required-mixed-asset.json` | Derived: a non-USDC offer placed before the USDC one, same network              |
-| `payment-required-upto.json`        | Derived: the offer with scheme `upto` instead of `exact`                        |
-| `payment-required-permit2.json`     | Derived: the offer with `assetTransferMethod: permit2`                          |
-| `payment-response.json`             | Built with ACG's `settlementDocument` shape (needs a real settlement to record) |
-| `payment-response-failed.json`      | Built with ACG's `settlementFailure` shape                                      |
-| `payment-response-pending.json`     | Same shape, unconfirmed settlement with a hash (`settlement_pending`)           |
-| `payment-response-uncertain.json`   | Same shape, unconfirmed settlement without a hash (`unexpected_settle_error`)   |
-| `payment-response-untrusted.json`   | Derived: the pending one with text instead of a hash in `transaction`           |
-| `error-input-invalid.json`          | Recorded 400 `INPUT_INVALID`                                                    |
-| `error-not-found.json`              | Recorded 404 `RESOURCE_NOT_FOUND`                                               |
+| File                                        | Source                                                                          |
+| ------------------------------------------- | ------------------------------------------------------------------------------- |
+| `resources.json`                            | Recorded `GET /api/resources`, plus synthetic `mpp_only` and `no_schema`        |
+| `payment-required.json`                     | Recorded `PAYMENT-REQUIRED` header, base64-decoded                              |
+| `payment-required-body.json`                | Recorded 402 body                                                               |
+| `payment-required-rejected.json`            | Recorded `PAYMENT-REQUIRED` after an invalid `PAYMENT-SIGNATURE`                |
+| `payment-rejected-body.json`                | Recorded body of that refusal                                                   |
+| `payment-required-sepolia.json`             | Derived: offer moved to Ethereum Sepolia (`eip155:11155111`)                    |
+| `payment-required-multi.json`               | Derived: a Base mainnet offer placed before the Base Sepolia one                |
+| `payment-required-wrong-asset.json`         | Derived: the Base Sepolia offer in a token other than USDC                      |
+| `payment-required-mixed-asset.json`         | Derived: a non-USDC offer placed before the USDC one, same network              |
+| `payment-required-upto.json`                | Derived: the offer with scheme `upto` instead of `exact`                        |
+| `payment-required-permit2.json`             | Derived: the offer with `assetTransferMethod: permit2`                          |
+| `payment-required-identifier.json`          | Recorded: a resource with `redelivery.required: true`                           |
+| `payment-required-identifier-optional.json` | Recorded: the same resource with `redelivery.required: false`                   |
+| `payment-required-mpp-first-body.json`      | Recorded 402 body of a resource with `payments: [mpp, x402]`                    |
+| `payment-response.json`                     | Built with ACG's `settlementDocument` shape (needs a real settlement to record) |
+| `payment-response-failed.json`              | Built with ACG's `settlementFailure` shape                                      |
+| `payment-response-pending.json`             | Same shape, unconfirmed settlement with a hash (`settlement_pending`)           |
+| `payment-response-uncertain.json`           | Same shape, unconfirmed settlement without a hash (`unexpected_settle_error`)   |
+| `payment-response-untrusted.json`           | Derived: the pending one with text instead of a hash in `transaction`           |
+| `error-input-invalid.json`                  | Recorded 400 `INPUT_INVALID`                                                    |
+| `error-not-found.json`                      | Recorded 404 `RESOURCE_NOT_FOUND`                                               |
 
 ## Scenario format
 
@@ -51,6 +55,8 @@ key that signs offline and must never be funded.
   - `expect.requests`: total invoke requests sent.
   - `expect.signatures`: requests carrying `PAYMENT-SIGNATURE`.
   - `expect.signedOffer`: fields of the decoded `PAYMENT-SIGNATURE` payload's `accepted` offer.
+  - `expect.paymentIdentifier`: whether the payment adds an `id` of 16 to 128 characters (`A-Z`, `a-z`, `0-9`, `_`, `-`)
+    to the `payment-identifier` extension. In both cases the rest of the extension must equal the challenge's.
   - `expect.result`: `{ status, body, payment }`; `payment` is a fixture name whose JSON must equal the decoded
     `PAYMENT-RESPONSE`, or `null`.
   - `expect.error`: `{ code, status?, messageContains?, messageExcludes? }`. The error message must start with
@@ -67,3 +73,4 @@ key that signs offline and must never be funded.
    `exact`; transfer method other than `eip3009` - `invocations`, `config`.
 6. No retry after a payment has been submitted; no redirect followed - `invocations`.
 7. Error handling and error codes - `invocations`, `discovery`.
+8. Payment identifier sent only when the challenge requires it; x402 paid when MPP is listed first - `invocations`.

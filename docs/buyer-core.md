@@ -67,6 +67,10 @@ Each resource excluded by these filters produces one warning. Eligible resources
 - `paid`: `true` unless `pricing.type` is `free`;
 - `needsApproval`: `paid` under `approval: paid`, always `true` under `always`, always `false` under `never`.
 
+Free pricing covers only the gateway's own charge. If a merchant exposes an ACP or UCP checkout operation over `http`,
+it becomes a free tool that needs no approval under `approval: paid`, although completing a checkout can place an order
+and charge the buyer. To prevent that, list only the resources you want in `resources` or set `approval` to `always`.
+
 ## Invocation and spending limits
 
 An invocation sends the tool input as the JSON body of `POST /api/resources/{id}/invoke`. A free resource returns its
@@ -81,10 +85,13 @@ result directly. A paid resource returns `402` with an x402 challenge. The core 
    transfer method again. Its amount, in USDC base units (6 decimals), must fit both the per-call limit and the
    remaining daily allowance. The hook atomically reserves that amount in the spend store before signing. A rejected
    offer is never signed.
-3. The core sends the signed request once and does not retry it, regardless of the outcome. The default HTTP transport
+3. If the challenge requires a payment identifier (x402's `payment-identifier` extension with `required: true`), the
+   core adds a new random `id` to each payment. It leaves out an optional identifier, which only helps clients that
+   retry.
+4. The core sends the signed request once and does not retry it, regardless of the outcome. The default HTTP transport
    has retries disabled, and invocation requests do not follow redirects. Each invocation can produce at most one
    payment.
-4. After signing, the reserved amount remains in the daily total even if the gateway rejects the payment, because the
+5. After signing, the reserved amount remains in the daily total even if the gateway rejects the payment, because the
    core cannot always tell whether funds moved.
 
 The model calling the tool cannot change any limit.
@@ -109,5 +116,5 @@ show it to the model. For example: `LIMIT_EXCEEDED: Price is above the per-call 
 
 ## Not supported
 
-MPP, Solana and NEAR rails (only x402 `exact` on EVM), the MCP transport, resources that require an AP2 mandate or other
-authorization, and wallet key storage.
+MPP, Solana and NEAR rails (only x402 `exact` on EVM), ACP and UCP checkout, the MCP transport, resources that require
+an AP2 mandate or other authorization, and wallet key storage.

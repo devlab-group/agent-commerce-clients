@@ -8,6 +8,7 @@ import json
 import logging
 import re
 import threading
+import uuid
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -213,6 +214,11 @@ class _Payment:
     def after(self, ctx: Any) -> None:
         # Keep the reservation after signing because funds may move
         self.signed = True
+        # Add the payment id some ACG resources require. Nothing is retried, therefore each payment gets a new one
+        extension = (ctx.payment_payload.extensions or {}).get("payment-identifier")
+        info = extension.get("info") if isinstance(extension, dict) else None
+        if isinstance(info, dict) and info.get("required") is True:
+            info["id"] = str(uuid.uuid4())
 
     def failure(self, cause: BaseException) -> AgentCommerceError:
         if self.error is not None:

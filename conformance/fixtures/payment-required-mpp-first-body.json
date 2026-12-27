@@ -1,0 +1,194 @@
+{
+  "type": "https://paymentauth.org/problems/payment-required",
+  "title": "Payment Required",
+  "status": 402,
+  "detail": "Payment of 0.01 USDC is required for resource \"report\". Retry with a payment proof for one of: mpp, x402.",
+  "code": "PAYMENT_REQUIRED",
+  "requestId": "req_1216db5d-ad1a-42ff-82a4-668791a73959",
+  "resourceId": "report",
+  "message": "Payment of 0.01 USDC is required for resource \"report\". Retry with a payment proof for one of: mpp, x402.",
+  "payment": {
+    "provider": "mpp",
+    "version": "draft-httpauth-payment-01",
+    "amount": "0.01",
+    "currency": "USDC",
+    "destination": "0x1111111111111111111111111111111111111111",
+    "network": "eip155:84532",
+    "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+    "expiresAt": "2026-12-27T18:16:28.238Z",
+    "accepts": [
+      {
+        "digest": "sha-256=:RBNvo1WzZ4oRRq0W9+hknpT7T8If536DEMBg9hyq/4o=:",
+        "expires": "2026-12-27T18:16:28.238Z",
+        "id": "jdLweK10N_y_biYtkvSGi8YlV7h3NMlT0EIhDd2857Y",
+        "intent": "charge",
+        "method": "evm",
+        "meta": {
+          "resource": "report"
+        },
+        "opaque": "eyJyZXNvdXJjZSI6InJlcG9ydCJ9",
+        "realm": "localhost",
+        "request": {
+          "amount": "10000",
+          "currency": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+          "methodDetails": {
+            "chainId": 84532,
+            "credentialTypes": [
+              "authorization"
+            ],
+            "decimals": 6,
+            "permit2Address": "0x000000000022D473030F116dDEE9F6B43aC78BA3"
+          },
+          "recipient": "0x1111111111111111111111111111111111111111"
+        }
+      }
+    ],
+    "envelope": {
+      "wwwAuthenticate": "Payment id=\"jdLweK10N_y_biYtkvSGi8YlV7h3NMlT0EIhDd2857Y\", realm=\"localhost\", method=\"evm\", intent=\"charge\", request=\"eyJhbW91bnQiOiIxMDAwMCIsImN1cnJlbmN5IjoiMHgwMzZDYkQ1Mzg0MmM1NDI2NjM0ZTc5Mjk1NDFlQzIzMThmM2RDRjdlIiwibWV0aG9kRGV0YWlscyI6eyJjaGFpbklkIjo4NDUzMiwiY3JlZGVudGlhbFR5cGVzIjpbImF1dGhvcml6YXRpb24iXSwiZGVjaW1hbHMiOjYsInBlcm1pdDJBZGRyZXNzIjoiMHgwMDAwMDAwMDAwMjJENDczMDMwRjExNmRERUU5RjZCNDNhQzc4QkEzIn0sInJlY2lwaWVudCI6IjB4MTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMSJ9\", digest=\"sha-256=:RBNvo1WzZ4oRRq0W9+hknpT7T8If536DEMBg9hyq/4o=:\", expires=\"2026-12-27T18:16:28.238Z\", opaque=\"eyJyZXNvdXJjZSI6InJlcG9ydCJ9\"",
+      "challenges": [
+        {
+          "digest": "sha-256=:RBNvo1WzZ4oRRq0W9+hknpT7T8If536DEMBg9hyq/4o=:",
+          "expires": "2026-12-27T18:16:28.238Z",
+          "id": "jdLweK10N_y_biYtkvSGi8YlV7h3NMlT0EIhDd2857Y",
+          "intent": "charge",
+          "method": "evm",
+          "meta": {
+            "resource": "report"
+          },
+          "opaque": "eyJyZXNvdXJjZSI6InJlcG9ydCJ9",
+          "realm": "localhost",
+          "request": {
+            "amount": "10000",
+            "currency": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+            "methodDetails": {
+              "chainId": 84532,
+              "credentialTypes": [
+                "authorization"
+              ],
+              "decimals": 6,
+              "permit2Address": "0x000000000022D473030F116dDEE9F6B43aC78BA3"
+            },
+            "recipient": "0x1111111111111111111111111111111111111111"
+          }
+        }
+      ]
+    }
+  },
+  "offers": [
+    {
+      "provider": "mpp",
+      "version": "draft-httpauth-payment-01",
+      "amount": "0.01",
+      "currency": "USDC",
+      "destination": "0x1111111111111111111111111111111111111111",
+      "network": "eip155:84532",
+      "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+      "expiresAt": "2026-12-27T18:16:28.238Z",
+      "accepts": [
+        {
+          "digest": "sha-256=:RBNvo1WzZ4oRRq0W9+hknpT7T8If536DEMBg9hyq/4o=:",
+          "expires": "2026-12-27T18:16:28.238Z",
+          "id": "jdLweK10N_y_biYtkvSGi8YlV7h3NMlT0EIhDd2857Y",
+          "intent": "charge",
+          "method": "evm",
+          "meta": {
+            "resource": "report"
+          },
+          "opaque": "eyJyZXNvdXJjZSI6InJlcG9ydCJ9",
+          "realm": "localhost",
+          "request": {
+            "amount": "10000",
+            "currency": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+            "methodDetails": {
+              "chainId": 84532,
+              "credentialTypes": [
+                "authorization"
+              ],
+              "decimals": 6,
+              "permit2Address": "0x000000000022D473030F116dDEE9F6B43aC78BA3"
+            },
+            "recipient": "0x1111111111111111111111111111111111111111"
+          }
+        }
+      ],
+      "envelope": {
+        "wwwAuthenticate": "Payment id=\"jdLweK10N_y_biYtkvSGi8YlV7h3NMlT0EIhDd2857Y\", realm=\"localhost\", method=\"evm\", intent=\"charge\", request=\"eyJhbW91bnQiOiIxMDAwMCIsImN1cnJlbmN5IjoiMHgwMzZDYkQ1Mzg0MmM1NDI2NjM0ZTc5Mjk1NDFlQzIzMThmM2RDRjdlIiwibWV0aG9kRGV0YWlscyI6eyJjaGFpbklkIjo4NDUzMiwiY3JlZGVudGlhbFR5cGVzIjpbImF1dGhvcml6YXRpb24iXSwiZGVjaW1hbHMiOjYsInBlcm1pdDJBZGRyZXNzIjoiMHgwMDAwMDAwMDAwMjJENDczMDMwRjExNmRERUU5RjZCNDNhQzc4QkEzIn0sInJlY2lwaWVudCI6IjB4MTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMSJ9\", digest=\"sha-256=:RBNvo1WzZ4oRRq0W9+hknpT7T8If536DEMBg9hyq/4o=:\", expires=\"2026-12-27T18:16:28.238Z\", opaque=\"eyJyZXNvdXJjZSI6InJlcG9ydCJ9\"",
+        "challenges": [
+          {
+            "digest": "sha-256=:RBNvo1WzZ4oRRq0W9+hknpT7T8If536DEMBg9hyq/4o=:",
+            "expires": "2026-12-27T18:16:28.238Z",
+            "id": "jdLweK10N_y_biYtkvSGi8YlV7h3NMlT0EIhDd2857Y",
+            "intent": "charge",
+            "method": "evm",
+            "meta": {
+              "resource": "report"
+            },
+            "opaque": "eyJyZXNvdXJjZSI6InJlcG9ydCJ9",
+            "realm": "localhost",
+            "request": {
+              "amount": "10000",
+              "currency": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+              "methodDetails": {
+                "chainId": 84532,
+                "credentialTypes": [
+                  "authorization"
+                ],
+                "decimals": 6,
+                "permit2Address": "0x000000000022D473030F116dDEE9F6B43aC78BA3"
+              },
+              "recipient": "0x1111111111111111111111111111111111111111"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "provider": "x402",
+      "version": "2",
+      "amount": "0.01",
+      "currency": "USDC",
+      "destination": "0x1111111111111111111111111111111111111111",
+      "network": "eip155:84532",
+      "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+      "expiresAt": "2026-12-27T18:13:28.237Z",
+      "accepts": [
+        {
+          "scheme": "exact",
+          "network": "eip155:84532",
+          "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+          "amount": "10000",
+          "payTo": "0x1111111111111111111111111111111111111111",
+          "maxTimeoutSeconds": 120,
+          "extra": {
+            "name": "USDC",
+            "version": "2",
+            "assetTransferMethod": "eip3009"
+          }
+        }
+      ],
+      "envelope": {
+        "x402Version": 2,
+        "resource": {
+          "url": "resource://agent-commerce/eip155%3A84532/0x1111111111111111111111111111111111111111/resources/report",
+          "description": "Returns a small demo report.",
+          "mimeType": "application/json"
+        },
+        "accepts": [
+          {
+            "scheme": "exact",
+            "network": "eip155:84532",
+            "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+            "amount": "10000",
+            "payTo": "0x1111111111111111111111111111111111111111",
+            "maxTimeoutSeconds": 120,
+            "extra": {
+              "name": "USDC",
+              "version": "2",
+              "assetTransferMethod": "eip3009"
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

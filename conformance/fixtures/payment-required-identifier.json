@@ -1,0 +1,48 @@
+{
+  "x402Version": 2,
+  "resource": {
+    "url": "resource://agent-commerce/eip155%3A84532/0x1111111111111111111111111111111111111111/resources/report",
+    "description": "Returns a small demo report.",
+    "mimeType": "application/json"
+  },
+  "accepts": [
+    {
+      "scheme": "exact",
+      "network": "eip155:84532",
+      "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+      "amount": "10000",
+      "payTo": "0x1111111111111111111111111111111111111111",
+      "maxTimeoutSeconds": 120,
+      "extra": {
+        "name": "USDC",
+        "version": "2",
+        "assetTransferMethod": "eip3009"
+      }
+    }
+  ],
+  "extensions": {
+    "payment-identifier": {
+      "info": {
+        "required": true
+      },
+      "schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "required": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string",
+            "minLength": 16,
+            "maxLength": 128,
+            "pattern": "^[a-zA-Z0-9_-]+$"
+          }
+        },
+        "required": [
+          "required"
+        ]
+      }
+    }
+  }
+}

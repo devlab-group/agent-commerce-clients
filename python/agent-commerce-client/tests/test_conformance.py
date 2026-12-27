@@ -4,6 +4,7 @@ import asyncio
 import base64
 import json
 import logging
+import re
 from decimal import Decimal
 
 import httpx
@@ -15,7 +16,7 @@ from helpers import DAY, SUITE, Gateway, build_config, fixture
 PATHS = ["sync", "async"]
 # The expectation keys this runner checks; a scenario with another key must not pass unchecked
 DISCOVERY_KEYS = {"tools", "toolNames", "needsApproval", "skipped", "error"}
-INVOCATION_KEYS = {"requests", "signatures", "signedOffer", "result", "error", "spentAfter"}
+INVOCATION_KEYS = {"requests", "signatures", "signedOffer", "paymentIdentifier", "result", "error", "spentAfter"}
 
 
 def make_client(scenario, gateway, monkeypatch):
@@ -144,4 +145,15 @@ def test_invocation(scenario, path, monkeypatch):
         signed = json.loads(base64.b64decode(gateway.signatures[0].headers["payment-signature"]))
         offer = signed["accepted"]
         assert {k: offer[k] for k in expect["signedOffer"]} == expect["signedOffer"]
+    if "paymentIdentifier" in expect:
+        # The gateway refuses a payment that changes any declared field, therefore only the id may be new
+        declared = fixture(scenario["responses"][0]["paymentRequired"])["extensions"]["payment-identifier"]
+        signed = json.loads(base64.b64decode(gateway.signatures[0].headers["payment-signature"]))
+        echoed = signed["extensions"]["payment-identifier"]
+        payment_id = echoed["info"].pop("id", None)
+        assert echoed == declared
+        if expect["paymentIdentifier"]:
+            assert re.fullmatch(r"[A-Za-z0-9_-]{16,128}", payment_id)
+        else:
+            assert payment_id is None
     assert store.add(DAY, 0) == micro(expect["spentAfter"])

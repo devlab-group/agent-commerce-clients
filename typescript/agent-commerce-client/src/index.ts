@@ -263,7 +263,11 @@ export function createAgentCommerceClient(options: AgentCommerceOptions): AgentC
       if (accepts.length === 0) {
         throw new AgentCommerceError('NETWORK_NOT_ALLOWED', 'Gateway offered no exact USDC payment on an allowed network');
       }
-      return await x402.createPaymentPayload({ ...required, accepts });
+      const payload = await x402.createPaymentPayload({ ...required, accepts });
+      // Add the payment id some ACG resources require. Nothing is retried, therefore each payment gets a new one
+      const { info } = (payload.extensions?.['payment-identifier'] ?? {}) as { info?: { required?: unknown; id?: string } };
+      if (info?.required === true) info.id = crypto.randomUUID();
+      return payload;
     } catch (error) {
       if (error instanceof AgentCommerceError) throw error;
       throw new AgentCommerceError('PAYMENT_FAILED', 'Payment could not be created');

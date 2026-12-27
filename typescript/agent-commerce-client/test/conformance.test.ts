@@ -12,6 +12,7 @@ const KNOWN_EXPECT_KEYS = new Set([
   'requests',
   'signatures',
   'signedOffer',
+  'paymentIdentifier',
   'result',
   'spentAfter',
 ]);
@@ -142,10 +143,18 @@ describe('conformance: invocations', () => {
         method: 'POST',
         body: JSON.stringify(input),
       });
-      if (scenario.expect.signedOffer) {
+      const payload = () => {
         const header = signed(mock.requests)[0]?.headers.get('payment-signature') ?? '';
-        const payload = JSON.parse(Buffer.from(header, 'base64').toString('utf8'));
-        expect(payload.accepted).toMatchObject(scenario.expect.signedOffer);
+        return JSON.parse(Buffer.from(header, 'base64').toString('utf8'));
+      };
+      if (scenario.expect.signedOffer) expect(payload().accepted).toMatchObject(scenario.expect.signedOffer);
+      if (scenario.expect.paymentIdentifier !== undefined) {
+        // The gateway refuses a payment that changes any declared field, therefore only the id may be new
+        const { extensions } = fixture(scenario.responses[0].paymentRequired);
+        const { id, ...info } = payload().extensions['payment-identifier'].info;
+        expect({ ...payload().extensions['payment-identifier'], info }).toEqual(extensions['payment-identifier']);
+        if (scenario.expect.paymentIdentifier) expect(id).toMatch(/^[A-Za-z0-9_-]{16,128}$/);
+        else expect(id).toBeUndefined();
       }
       expect(await store.add(utcDay(), 0n)).toBe(micro(scenario.expect.spentAfter));
     });

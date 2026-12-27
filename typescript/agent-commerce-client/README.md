@@ -87,6 +87,9 @@ selected offer before signing:
 2. its amount, in USDC base units (6 decimals), must not exceed `limits.maxPerCall`;
 3. the amount is added to the day's total in the spend store, and the total must not exceed `limits.maxPerDay`.
 
+When a resource requires a payment identifier (x402's `payment-identifier` extension), the client adds a new random `id`
+to each payment.
+
 An unacceptable or over-limit offer throws `NETWORK_NOT_ALLOWED` or `LIMIT_EXCEEDED` before signing. A reservation is
 rolled back only if it exceeds the daily limit. The client sends the signed request once and does not retry it,
 regardless of the outcome, so each invocation produces at most one payment. After signing, the reserved amount remains
@@ -123,8 +126,8 @@ from `listTools()` with one `console.warn` per resource.
 
 ## Not supported
 
-MPP, Solana and NEAR rails (only x402 `exact` on EVM), the MCP transport, resources that require an AP2 mandate or other
-authorization, and wallet key storage.
+MPP, Solana and NEAR rails (only x402 `exact` on EVM), ACP and UCP checkout, the MCP transport, resources that require
+an AP2 mandate or other authorization, and wallet key storage.
 
 ## License
 

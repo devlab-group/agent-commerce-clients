@@ -402,6 +402,141 @@
       }
     },
     {
+      "name": "MPP listed before x402 still pays with x402",
+      "config": {},
+      "call": {
+        "resource": "report",
+        "input": {
+          "topic": "x"
+        }
+      },
+      "responses": [
+        {
+          "status": 402,
+          "paymentRequired": "payment-required.json",
+          "bodyFixture": "payment-required-mpp-first-body.json",
+          "headers": {
+            "content-type": "application/problem+json; charset=utf-8",
+            "www-authenticate": "Payment id=\"jdLweK10N_y_biYtkvSGi8YlV7h3NMlT0EIhDd2857Y\", realm=\"localhost\", method=\"evm\", intent=\"charge\", request=\"eyJhbW91bnQiOiIxMDAwMCIsImN1cnJlbmN5IjoiMHgwMzZDYkQ1Mzg0MmM1NDI2NjM0ZTc5Mjk1NDFlQzIzMThmM2RDRjdlIiwibWV0aG9kRGV0YWlscyI6eyJjaGFpbklkIjo4NDUzMiwiY3JlZGVudGlhbFR5cGVzIjpbImF1dGhvcml6YXRpb24iXSwiZGVjaW1hbHMiOjYsInBlcm1pdDJBZGRyZXNzIjoiMHgwMDAwMDAwMDAwMjJENDczMDMwRjExNmRERUU5RjZCNDNhQzc4QkEzIn0sInJlY2lwaWVudCI6IjB4MTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMSJ9\", digest=\"sha-256=:RBNvo1WzZ4oRRq0W9+hknpT7T8If536DEMBg9hyq/4o=:\", expires=\"2026-12-27T18:16:28.238Z\", opaque=\"eyJyZXNvdXJjZSI6InJlcG9ydCJ9\""
+          }
+        },
+        {
+          "status": 200,
+          "body": {
+            "ok": true,
+            "url": "/api/report"
+          },
+          "paymentResponse": "payment-response.json"
+        }
+      ],
+      "expect": {
+        "requests": 2,
+        "signatures": 1,
+        "signedOffer": {
+          "network": "eip155:84532",
+          "amount": "10000",
+          "payTo": "0x1111111111111111111111111111111111111111"
+        },
+        "result": {
+          "status": 200,
+          "body": {
+            "ok": true,
+            "url": "/api/report"
+          },
+          "payment": "payment-response.json"
+        },
+        "spentAfter": "0.01"
+      }
+    },
+    {
+      "name": "required payment identifier is sent with the payment",
+      "config": {},
+      "call": {
+        "resource": "report",
+        "input": {
+          "topic": "x"
+        }
+      },
+      "responses": [
+        {
+          "status": 402,
+          "paymentRequired": "payment-required-identifier.json",
+          "bodyFixture": "payment-required-body.json"
+        },
+        {
+          "status": 200,
+          "body": {
+            "ok": true,
+            "url": "/api/report"
+          },
+          "paymentResponse": "payment-response.json"
+        }
+      ],
+      "expect": {
+        "requests": 2,
+        "signatures": 1,
+        "paymentIdentifier": true,
+        "signedOffer": {
+          "network": "eip155:84532",
+          "amount": "10000",
+          "payTo": "0x1111111111111111111111111111111111111111"
+        },
+        "result": {
+          "status": 200,
+          "body": {
+            "ok": true,
+            "url": "/api/report"
+          },
+          "payment": "payment-response.json"
+        },
+        "spentAfter": "0.01"
+      }
+    },
+    {
+      "name": "optional payment identifier is left out",
+      "config": {},
+      "call": {
+        "resource": "report",
+        "input": {
+          "topic": "x"
+        }
+      },
+      "responses": [
+        {
+          "status": 402,
+          "paymentRequired": "payment-required-identifier-optional.json",
+          "bodyFixture": "payment-required-body.json"
+        },
+        {
+          "status": 200,
+          "body": {
+            "ok": true,
+            "url": "/api/report"
+          },
+          "paymentResponse": "payment-response.json"
+        }
+      ],
+      "expect": {
+        "requests": 2,
+        "signatures": 1,
+        "paymentIdentifier": false,
+        "signedOffer": {
+          "network": "eip155:84532",
+          "amount": "10000",
+          "payTo": "0x1111111111111111111111111111111111111111"
+        },
+        "result": {
+          "status": 200,
+          "body": {
+            "ok": true,
+            "url": "/api/report"
+          },
+          "payment": "payment-response.json"
+        },
+        "spentAfter": "0.01"
+      }
+    },
+    {
       "name": "price above maxPerCall is refused before signing",
       "config": {
         "maxPerCall": "0.005"

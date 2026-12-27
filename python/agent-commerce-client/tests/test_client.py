@@ -250,6 +250,42 @@ def test_hook_allows_only_one_payment_per_invocation():
     assert store.add(DAY, 0) == 10_000
 
 
+# Payment identifier
+
+
+def declaring_gateway(payloads, declaration):
+    """Like `paying_gateway`, with `declaration` as the challenge's payment-identifier extension."""
+    challenge = {**fixture("payment-required.json"), "extensions": {"payment-identifier": declaration}}
+
+    def handler(request):
+        if "payment-signature" not in request.headers:
+            return httpx.Response(402, headers={"PAYMENT-REQUIRED": b64(challenge)})
+        payloads.append(json.loads(base64.b64decode(request.headers["payment-signature"])))
+        return httpx.Response(200, json={"ok": True})
+
+    return handler
+
+
+def test_each_payment_gets_its_own_identifier_whatever_the_gateway_suggests():
+    # ACG answers a repeated id with the stored response of the earlier purchase
+    payloads = []
+    client = make(declaring_gateway(payloads, {"info": {"required": True, "id": "chosen_by_the_gateway"}}))
+    client.invoke("report")
+    client.invoke("report")
+    ids = {payload["extensions"]["payment-identifier"]["info"]["id"] for payload in payloads}
+    assert len(ids - {"chosen_by_the_gateway"}) == 2
+
+
+@pytest.mark.parametrize(
+    "declaration",
+    ["required", ["info"], {}, {"info": "required"}, {"info": ["required"]}, {"info": {"required": "true"}}],
+)
+def test_a_malformed_identifier_declaration_is_echoed_as_is_and_paid(declaration):
+    payloads = []
+    assert make(declaring_gateway(payloads, declaration)).invoke("report").status == 200
+    assert [payload["extensions"]["payment-identifier"] for payload in payloads] == [declaration]
+
+
 # Networks and the token paid on each
 
 
