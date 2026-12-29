@@ -93,6 +93,7 @@ describe('conformance: discovery', () => {
 
       if (scenario.expect.error) {
         expectError(await failure(client.listTools()), scenario.expect.error);
+        expect(mock.requests.map((request) => request.redirect)).toEqual(['manual']);
         return;
       }
       const tools = await client.listTools();

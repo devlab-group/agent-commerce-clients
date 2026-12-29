@@ -79,6 +79,7 @@ def test_discovery(scenario, path, monkeypatch, caplog):
             assert raised.value.code == expect["error"]["code"]
             assert raised.value.status == expect["error"].get("status")
             assert raised.value.message.startswith(f"{raised.value.code}: ")
+            assert len(gateway.requests) == 1
             return
         tools = call(path, client, "list_tools")
 

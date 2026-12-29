@@ -51,7 +51,7 @@ implementation and can also run while an event loop is active.
 
 | Argument        | Required | Meaning                                                                          |
 | --------------- | -------- | -------------------------------------------------------------------------------- |
-| `gateway_url`   | Yes      | Gateway base URL, `http` or `https`                                              |
+| `gateway_url`   | Yes      | Gateway base URL using `http` or `https` with no query string or fragment        |
 | `signer`        | Yes      | Wallet object, for example an `eth_account` account. A raw key string is refused |
 | `networks`      | Yes      | Allowed networks from the table below, for example `["eip155:84532"]`            |
 | `max_per_call`  | Yes      | Limit per invocation in USDC, a decimal string with up to 6 decimals             |
@@ -92,9 +92,11 @@ against `max_per_day`. A refusal raises `AgentCommerceError` before a signature 
 change any limit.
 
 Each invocation sends at most one request with `PAYMENT-SIGNATURE` and does not retry it. When a resource requires a
-payment identifier (x402's `payment-identifier` extension), the client adds a new random `id` to each payment. After
-signing, the reserved amount remains in the daily total even if the gateway rejects the payment, because the client
-cannot always tell whether funds moved.
+payment identifier (x402's `payment-identifier` extension), the client generates a fresh random `id` for each payment.
+
+If signing fails, the client sends no payment and releases the reservation for the original UTC day. After signing,
+the amount still counts toward the daily limit even if the gateway rejects the payment. The client can't always tell
+whether funds moved.
 
 To share the daily counter between processes, pass a `spend_store` with an atomic `add` method:
 
@@ -122,13 +124,16 @@ you trust.
 the message. Client-generated messages omit keys, headers and backend bodies. They may include a gateway error code such
 as `INPUT_INVALID`, an x402 reason such as `invalid_payload`, or a valid transaction hash for an unconfirmed settlement.
 
-| Code                  | When                                                                                                                                   |
-| --------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
-| `LIMIT_EXCEEDED`      | The price is above the per-call limit or the remaining daily allowance                                                                 |
-| `NETWORK_NOT_ALLOWED` | The gateway offered no `exact` USDC payment on an allowed network                                                                      |
-| `PAYMENT_FAILED`      | The gateway refused the signed payment, or could not confirm settlement; the message then says the payment may still complete on chain |
-| `BACKEND_ERROR`       | Any other non-2xx answer, redirects included; `status` holds the status                                                                |
-| `GATEWAY_UNREACHABLE` | The gateway could not be reached (60 second request timeout)                                                                           |
+| Code                  | When                                                                                                                                                                                                                                                                                                                                            |
+| --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `LIMIT_EXCEEDED`      | The price is above the per-call limit or the remaining daily allowance                                                                                                                                                                                                                                                                          |
+| `NETWORK_NOT_ALLOWED` | The gateway offered no `exact` USDC payment on an allowed network                                                                                                                                                                                                                                                                               |
+| `PAYMENT_FAILED`      | The gateway refused the signed payment, or could not confirm settlement; the message then says the payment may still complete on chain                                                                                                                                                                                                          |
+| `BACKEND_ERROR`       | Any other non-2xx response, including redirects and an initial `402` without a readable x402 challenge. The error includes the HTTP status. If JSON encoding fails, `status` is `None` and the client sends no request.                                                                                                                         |
+| `GATEWAY_UNREACHABLE` | The client couldn't reach the gateway or read the full response within 60 seconds.                                                                                                                                                                                                                                                              |
+
+After a signed request, `BACKEND_ERROR` and `GATEWAY_UNREACHABLE` warn that a payment may have been sent.
+If `PAYMENT-RESPONSE` confirms settlement, `BACKEND_ERROR` reports that the payment settled.
 
 ## Not supported
 

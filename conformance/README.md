@@ -71,6 +71,6 @@ key that signs offline and must never be funded.
 4. Rejection when the daily limit is exceeded - `invocations`.
 5. Network not in `networks`; mainnet without `allowMainnet`; asset other than the network's USDC; scheme other than
    `exact`; transfer method other than `eip3009` - `invocations`, `config`.
-6. No retry after a payment has been submitted; no redirect followed - `invocations`.
+6. No retries after payment submission and no redirects during invocation or discovery - `invocations`, `discovery`.
 7. Error handling and error codes - `invocations`, `discovery`.
 8. Payment identifier sent only when the challenge requires it; x402 paid when MPP is listed first - `invocations`.

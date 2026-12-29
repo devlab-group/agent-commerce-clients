@@ -87,6 +87,34 @@
       "expect": "error"
     },
     {
+      "name": "gatewayUrl with a query is refused",
+      "config": {
+        "gatewayUrl": "https://merchant.example.com/?a=1"
+      },
+      "expect": "error"
+    },
+    {
+      "name": "gatewayUrl with a fragment is refused",
+      "config": {
+        "gatewayUrl": "https://merchant.example.com/#a"
+      },
+      "expect": "error"
+    },
+    {
+      "name": "gatewayUrl with an invalid port is refused",
+      "config": {
+        "gatewayUrl": "https://merchant.example.com:99999"
+      },
+      "expect": "error"
+    },
+    {
+      "name": "gatewayUrl without a host is refused",
+      "config": {
+        "gatewayUrl": "https://:8080"
+      },
+      "expect": "error"
+    },
+    {
       "name": "non-numeric limit is refused",
       "config": {
         "maxPerCall": "abc"
@@ -245,6 +273,22 @@
       "expect": {
         "error": {
           "code": "GATEWAY_UNREACHABLE"
+        }
+      }
+    },
+    {
+      "name": "redirect during discovery is not followed",
+      "config": {},
+      "response": {
+        "status": 301,
+        "headers": {
+          "location": "https://merchant.example.com/elsewhere"
+        }
+      },
+      "expect": {
+        "error": {
+          "code": "BACKEND_ERROR",
+          "status": 301
         }
       }
     },
@@ -1088,7 +1132,53 @@
         "signatures": 1,
         "error": {
           "code": "BACKEND_ERROR",
-          "status": 502
+          "status": 502,
+          "messageContains": [
+            "a payment may have been sent"
+          ]
+        },
+        "spentAfter": "0.01"
+      }
+    },
+    {
+      "name": "backend failure after settlement reports the settled payment",
+      "config": {},
+      "call": {
+        "resource": "report",
+        "input": {
+          "topic": "x"
+        }
+      },
+      "responses": [
+        {
+          "status": 402,
+          "paymentRequired": "payment-required.json",
+          "bodyFixture": "payment-required-body.json"
+        },
+        {
+          "status": 502,
+          "paymentResponse": "payment-response.json",
+          "body": {
+            "status": "error",
+            "code": "BACKEND_ERROR",
+            "message": "Backend returned an error",
+            "retryable": false
+          }
+        }
+      ],
+      "expect": {
+        "requests": 2,
+        "signatures": 1,
+        "error": {
+          "code": "BACKEND_ERROR",
+          "status": 502,
+          "messageContains": [
+            "the payment was settled",
+            "tx 0xabababababababababababababababababababababababababababababababab"
+          ],
+          "messageExcludes": [
+            "may have been sent"
+          ]
         },
         "spentAfter": "0.01"
       }
@@ -1144,7 +1234,10 @@
         "signatures": 0,
         "error": {
           "code": "BACKEND_ERROR",
-          "status": 400
+          "status": 400,
+          "messageExcludes": [
+            "payment"
+          ]
         },
         "spentAfter": "0"
       }
@@ -1168,6 +1261,36 @@
         "error": {
           "code": "BACKEND_ERROR",
           "status": 404
+        },
+        "spentAfter": "0"
+      }
+    },
+    {
+      "name": "402 without a payment challenge is a backend error",
+      "config": {},
+      "call": {
+        "resource": "report",
+        "input": {
+          "topic": "x"
+        }
+      },
+      "responses": [
+        {
+          "status": 402,
+          "body": {
+            "status": "error"
+          }
+        }
+      ],
+      "expect": {
+        "requests": 1,
+        "signatures": 0,
+        "error": {
+          "code": "BACKEND_ERROR",
+          "status": 402,
+          "messageExcludes": [
+            "payment"
+          ]
         },
         "spentAfter": "0"
       }

@@ -53,7 +53,7 @@ otherwise it remains text. `payment` is `null` when the response has no valid pa
 
 | Option              | Required | Meaning                                                                           |
 | ------------------- | -------- | --------------------------------------------------------------------------------- |
-| `gatewayUrl`        | Yes      | Gateway base URL, `http` or `https`                                               |
+| `gatewayUrl`        | Yes      | Gateway base URL using `http` or `https` with no query string or fragment         |
 | `wallet`            | Yes      | Account object with `address` and `signTypedData`, for example a viem account     |
 | `networks`          | Yes      | Allowed networks, from the table below, for example `eip155:84532` (Base Sepolia) |
 | `limits.maxPerCall` | Yes      | Per-invocation limit in USDC, a decimal string with up to 6 decimals              |
@@ -74,7 +74,8 @@ otherwise it remains text. `payment` is `null` when the response has no valid pa
 Mainnet networks require `allowMainnet: true`. Unknown network ids are rejected even with that setting. The USDC address
 of each network is listed on the [buyer core page](https://acg.devlab.group/docs/integrations/buyer-core#configuration).
 
-Invalid configuration throws during client construction. Requests time out after 60 seconds.
+The constructor throws if the configuration is invalid. Each HTTP request has a 60-second timeout that includes
+reading the full response. Signing time doesn't count toward that limit.
 
 ## Spending limits
 
@@ -91,15 +92,15 @@ When a resource requires a payment identifier (x402's `payment-identifier` exten
 to each payment.
 
 An unacceptable or over-limit offer throws `NETWORK_NOT_ALLOWED` or `LIMIT_EXCEEDED` before signing. A reservation is
-rolled back only if it exceeds the daily limit. The client sends the signed request once and does not retry it,
-regardless of the outcome, so each invocation produces at most one payment. After signing, the reserved amount remains
-in the daily total even if the gateway rejects the payment, because the client cannot always tell whether funds moved.
+released if it would put the client over the daily limit or if signing fails. The client sends the signed request
+once and never retries it, so each invocation can submit at most one payment. After signing, the amount counts
+toward the daily limit even if the gateway rejects the payment. The client can't always tell whether funds moved.
 
 Each client has its own spend store in process memory by default; restarting the process resets the daily total. For a
 limit that survives restarts or spans processes, pass a `spendStore`: any object with an `add(day, amount)` method that
 atomically adds a `bigint` number of USDC base units (negative to roll back) to the total of the UTC day `day`
-(`YYYY-MM-DD`) and returns the new total. The `SpendStore` type describes it, and `memorySpendStore()` returns the
-default.
+(`YYYY-MM-DD`) and returns the new total as a `bigint`. If the total doesn't represent an integer, the client throws
+`PAYMENT_FAILED` before signing. `SpendStore` defines the interface. `memorySpendStore()` creates the default store.
 
 ## Approval
 
@@ -113,13 +114,17 @@ Failures throw `AgentCommerceError` with a `code`, an optional HTTP `status`, an
 code and contains no secrets, backend bodies or headers. A gateway error code or x402 failure reason appears in the
 message only when it is a bare token such as `INPUT_INVALID` or `invalid_payload`.
 
-| Code                  | When                                                                                                                                                                   |
-| --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `LIMIT_EXCEEDED`      | The price is above the per-call limit or the remaining daily allowance                                                                                                 |
-| `NETWORK_NOT_ALLOWED` | The gateway offered no `exact` USDC payment on an allowed network                                                                                                      |
-| `PAYMENT_FAILED`      | The gateway refused the signed payment, or could not confirm settlement; the message then says the payment may still complete on chain                                 |
-| `BACKEND_ERROR`       | Any other non-2xx response, including invocation redirects; carries `status`. ACG settles nothing for a backend failure under the default `authorization` payment flow |
-| `GATEWAY_UNREACHABLE` | The gateway could not be reached, or did not answer within 60 seconds                                                                                                  |
+| Code                  | When                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `LIMIT_EXCEEDED`      | The price is above the per-call limit or the remaining daily allowance                                                                                                                                                                                                                                                                                                                                                         |
+| `NETWORK_NOT_ALLOWED` | The gateway offered no `exact` USDC payment on an allowed network                                                                                                                                                                                                                                                                                                                                                              |
+| `PAYMENT_FAILED`      | The gateway refused the signed payment, or could not confirm settlement; the message then says the payment may still complete on chain                                                                                                                                                                                                                                                                                         |
+| `BACKEND_ERROR`       | Any other non-2xx response, including redirects and an initial `402` without a readable x402 challenge. The error includes the HTTP status. If JSON encoding fails, `status` is absent and the client sends no request.                                                                                                                                                                                                        |
+| `GATEWAY_UNREACHABLE` | The client couldn't reach the gateway or read the full response within 60 seconds.                                                                                                                                                                                                                                                                                                                                             |
+
+After a signed request, `BACKEND_ERROR` and `GATEWAY_UNREACHABLE` warn that a payment may have been sent.
+If `PAYMENT-RESPONSE` confirms settlement, `BACKEND_ERROR` reports that the payment settled. In the default
+`authorization` flow, ACG settles only after the backend succeeds.
 
 Resources that the client cannot use (not exposed over HTTP, not payable with x402, or outside `resources`) are excluded
 from `listTools()` with one `console.warn` per resource.

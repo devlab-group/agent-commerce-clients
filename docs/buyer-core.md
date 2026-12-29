@@ -19,7 +19,7 @@ Merchants need no gateway changes to use these clients.
 
 | Python          | TypeScript          | Required | Meaning                                                                   |
 | --------------- | ------------------- | -------- | ------------------------------------------------------------------------- |
-| `gateway_url`   | `gatewayUrl`        | Yes      | Gateway base URL, `http` or `https`                                       |
+| `gateway_url`   | `gatewayUrl`        | Yes      | Gateway base URL using `http` or `https` with no query string or fragment |
 | `signer`        | `wallet`            | Yes      | Wallet object (`eth_account` account, viem account). Raw keys are refused |
 | `networks`      | `networks`          | Yes      | Allowed CAIP-2 EVM networks, for example `eip155:84532` (Base Sepolia)    |
 | `max_per_call`  | `limits.maxPerCall` | Yes      | Per-invocation limit in USDC, a decimal string such as `"0.05"`           |
@@ -89,12 +89,15 @@ result directly. A paid resource returns `402` with an x402 challenge. The core 
    core adds a new random `id` to each payment. It leaves out an optional identifier, which only helps clients that
    retry.
 4. The core sends the signed request once and does not retry it, regardless of the outcome. The default HTTP transport
-   has retries disabled, and invocation requests do not follow redirects. Each invocation can produce at most one
-   payment.
-5. After signing, the reserved amount remains in the daily total even if the gateway rejects the payment, because the
-   core cannot always tell whether funds moved.
+   disables retries, and the core doesn't follow redirects. Each invocation can submit at most one payment.
+5. If signing fails, the core sends no payment and releases the reservation for the original UTC day. After signing,
+   the amount counts toward the daily limit even if the gateway rejects the payment. The core can't always tell
+   whether funds moved.
 
 The model calling the tool cannot change any limit.
+
+Each HTTP request has its own 60-second timeout, including the time to read the full response. Signing takes place
+between requests and doesn't count toward either timeout.
 
 A successful `2xx` response returns `{ status, body, payment }`: the HTTP status, the body and the decoded
 `PAYMENT-RESPONSE` header. The body is parsed as JSON when its `Content-Type` contains `json` and parsing succeeds;
@@ -106,13 +109,17 @@ no valid payment header, as with a free call.
 Runtime failures raise `AgentCommerceError`. Its short message starts with the code and omits secrets, so frameworks can
 show it to the model. For example: `LIMIT_EXCEEDED: Price is above the per-call limit`.
 
-| Code                  | When                                                                                                                                                                                                                                                                                                                                         |
-| --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `LIMIT_EXCEEDED`      | The price is above the per-call limit or the remaining daily allowance                                                                                                                                                                                                                                                                       |
-| `NETWORK_NOT_ALLOWED` | The gateway offered no acceptable payment: `exact`, EIP-3009, USDC, allowed network                                                                                                                                                                                                                                                          |
-| `PAYMENT_FAILED`      | The gateway rejected the signed payment (HTTP 402), or returned a failed `PAYMENT-RESPONSE` on another status (ACG uses 502). A rejection settles nothing. An unconfirmed settlement may still complete on chain; the message includes a valid transaction hash when available. The reserved amount remains in the daily total in both cases |
-| `BACKEND_ERROR`       | Any other non-2xx response, including invocation redirects; carries the HTTP status. ACG settles nothing for a backend failure under the default `authorization` payment flow                                                                                                                                                                |
-| `GATEWAY_UNREACHABLE` | The gateway could not be reached                                                                                                                                                                                                                                                                                                             |
+| Code                  | When                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `LIMIT_EXCEEDED`      | The price is above the per-call limit or the remaining daily allowance                                                                                                                                                                                                                                                                                                                                                                |
+| `NETWORK_NOT_ALLOWED` | The gateway offered no acceptable payment: `exact`, EIP-3009, USDC, allowed network                                                                                                                                                                                                                                                                                                                                                   |
+| `PAYMENT_FAILED`      | The gateway rejected the signed payment (HTTP 402), or returned a failed `PAYMENT-RESPONSE` on another status (ACG uses 502). A rejection settles nothing. An unconfirmed settlement may still complete on chain; the message includes a valid transaction hash when available. The reserved amount remains in the daily total in both cases                                                                                          |
+| `BACKEND_ERROR`       | Any other non-2xx response, including redirects and an initial `402` without a readable x402 challenge. The error includes the HTTP status. If JSON encoding fails, there is no HTTP status and the client sends no request.                                                                                                                                                                                                          |
+| `GATEWAY_UNREACHABLE` | The client couldn't reach the gateway or read the full response within 60 seconds.                                                                                                                                                                                                                                                                                                                                                    |
+
+After a signed request, `BACKEND_ERROR` and `GATEWAY_UNREACHABLE` warn that a payment may have been sent.
+If `PAYMENT-RESPONSE` confirms settlement, `BACKEND_ERROR` reports that the payment settled. In the default
+`authorization` flow, ACG settles only after the backend succeeds.
 
 ## Not supported
 

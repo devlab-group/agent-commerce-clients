@@ -104,6 +104,7 @@ const NETWORKS = new Map<string, { mainnet: boolean; usdc?: string }>([
   ['eip155:43114', { mainnet: true, usdc: '0xB97EF9Ef8734C71904D8002F8b6Bc66Dd9c48a6E' }],
 ]);
 const TIMEOUT_MS = 60_000;
+const MAYBE_SENT = '; a payment may have been sent';
 
 // Accept bare gateway codes and x402 reason tokens for error details
 const token = (value: unknown, pattern: RegExp) =>
@@ -148,10 +149,13 @@ export function createAgentCommerceClient(options: AgentCommerceOptions): AgentC
 
   if (typeof gatewayUrl !== 'string') throw new TypeError('gatewayUrl is required');
   if (!/^https?:$/.test(new URL(gatewayUrl).protocol)) throw new TypeError('gatewayUrl must be http or https');
+  if (/[?#]/.test(gatewayUrl)) throw new TypeError('gatewayUrl must not have a query or a fragment');
   const base = gatewayUrl.replace(/\/+$/, '');
 
-  if (typeof wallet !== 'object' || wallet === null || typeof wallet.signTypedData !== 'function') {
-    throw new TypeError('wallet must be an account object such as a viem account, not a raw private key');
+  if (typeof wallet?.address !== 'string' || typeof wallet.signTypedData !== 'function') {
+    throw new TypeError(
+      'wallet must be an account object with address and signTypedData, such as a viem account, not a raw private key',
+    );
   }
 
   if (!Array.isArray(networks) || networks.length === 0) throw new TypeError('networks must not be empty');
@@ -191,7 +195,9 @@ export function createAgentCommerceClient(options: AgentCommerceOptions): AgentC
   for (const network of networks) x402.register(network as `${string}:${string}`, new ExactEvmScheme(wallet));
   // Use the hook's limits instead of x402's $1 cap and token allowlist
   x402.setSpendControls(false);
-  x402.onBeforePaymentCreation(async ({ selectedRequirements: offer }) => {
+  // Concurrent calls share this client, so track each reservation by its payment challenge
+  const reservations = new WeakMap<PaymentRequired, { day: string; amount: bigint }>();
+  x402.onBeforePaymentCreation(async ({ selectedRequirements: offer, paymentRequired }) => {
     if (!acceptable(offer)) {
       throw new AgentCommerceError('NETWORK_NOT_ALLOWED', 'Gateway offered a payment that is not acceptable');
     }
@@ -200,20 +206,31 @@ export function createAgentCommerceClient(options: AgentCommerceOptions): AgentC
     if (amount > maxPerCall) throw new AgentCommerceError('LIMIT_EXCEEDED', 'Price is above the per-call limit');
     // Roll back an over-limit reservation; retain it after signing
     const day = new Date().toISOString().slice(0, 10);
-    if ((await store.add(day, amount)) > maxPerDay) {
+    // Check for an integer first because `undefined` and `NaN` would both pass a simple limit check
+    const total = String(await store.add(day, amount));
+    const valid = /^-?\d+$/.test(total);
+    if (!valid || BigInt(total) > maxPerDay) {
       await store.add(day, -amount);
-      throw new AgentCommerceError('LIMIT_EXCEEDED', 'Price is above the remaining daily limit');
+      throw valid
+        ? new AgentCommerceError('LIMIT_EXCEEDED', 'Price is above the remaining daily limit')
+        : new AgentCommerceError('PAYMENT_FAILED', 'Spend store returned no valid daily total');
     }
+    reservations.set(paymentRequired, { day, amount });
+  });
+  // Release the reservation for the original UTC day, even if signing failed after midnight
+  x402.onPaymentCreationFailure(async ({ paymentRequired }) => {
+    const reserved = reservations.get(paymentRequired);
+    if (reserved) await store.add(reserved.day, -reserved.amount);
   });
   const http = new x402HTTPClient(x402);
 
   async function send(url: string, init: RequestInit, signed = false): Promise<Reply> {
     try {
-      const response = await fetchImpl(url, { ...init, signal: AbortSignal.timeout(TIMEOUT_MS) });
+      // Keep discovery requests and signed payments at the configured gateway
+      const response = await fetchImpl(url, { ...init, redirect: 'manual', signal: AbortSignal.timeout(TIMEOUT_MS) });
       return { status: response.status, headers: response.headers, text: await response.text() };
     } catch {
-      const suffix = signed ? '; a payment may have been sent' : '';
-      throw new AgentCommerceError('GATEWAY_UNREACHABLE', `Gateway could not be reached${suffix}`);
+      throw new AgentCommerceError('GATEWAY_UNREACHABLE', `Gateway could not be reached${signed ? MAYBE_SENT : ''}`);
     }
   }
 
@@ -230,10 +247,10 @@ export function createAgentCommerceClient(options: AgentCommerceOptions): AgentC
 
   const gatewayCode = (reply: Reply) => gatewayToken((parse(reply) as { code?: unknown } | null)?.code);
 
-  function backendError(reply: Reply) {
+  function backendError(reply: Reply, note = '') {
     return new AgentCommerceError(
       'BACKEND_ERROR',
-      `Gateway answered HTTP ${reply.status}${detail(gatewayCode(reply))}`,
+      `Gateway answered HTTP ${reply.status}${detail(gatewayCode(reply))}${note}`,
       reply.status,
     );
   }
@@ -277,19 +294,24 @@ export function createAgentCommerceClient(options: AgentCommerceOptions): AgentC
 
   function finish(reply: Reply, paid: boolean): InvokeResult {
     const payment = settlement(reply);
+    const transaction = token(payment?.transaction, /^0x[0-9a-fA-F]{64}$/);
+    const tx = transaction && `tx ${transaction}`;
     if (payment?.success === false || (paid && reply.status === 402)) {
       const reason = reasonToken(payment?.errorReason ?? challenge(reply)?.error);
       if (reply.status === 402) {
         throw new AgentCommerceError('PAYMENT_FAILED', `Gateway did not accept the payment${detail(gatewayCode(reply), reason)}`);
       }
       // Failed settlement on another status (ACG uses 502) may still complete on chain
-      const transaction = token(payment?.transaction, /^0x[0-9a-fA-F]{64}$/);
       throw new AgentCommerceError(
         'PAYMENT_FAILED',
-        `Settlement not confirmed${detail(reason, transaction && `tx ${transaction}`)}; the payment may still complete on chain`,
+        `Settlement not confirmed${detail(reason, tx)}; the payment may still complete on chain`,
       );
     }
-    if (!ok(reply)) throw backendError(reply);
+    if (!ok(reply)) {
+      // With `upfront`, ACG can settle the payment before the backend fails
+      const settled = payment?.success === true ? `; the payment was settled${detail(tx)}` : MAYBE_SENT;
+      throw backendError(reply, paid ? settled : '');
+    }
     return { status: reply.status, body: parse(reply), payment };
   }
 
@@ -334,15 +356,19 @@ export function createAgentCommerceClient(options: AgentCommerceOptions): AgentC
 
     async invoke(resource, input = {}) {
       const url = `${base}/api/resources/${encodeURIComponent(resource)}/invoke`;
-      // Keep signed payments at the configured gateway by refusing redirects
+      let body: string;
+      try {
+        body = JSON.stringify(input);
+      } catch {
+        throw new AgentCommerceError('BACKEND_ERROR', 'Input is not valid JSON data; nothing was sent');
+      }
       const post = (payment?: Record<string, string>) =>
         send(
           url,
           {
             method: 'POST',
-            redirect: 'manual',
             headers: { 'content-type': 'application/json', accept: 'application/json', ...payment },
-            body: JSON.stringify(input),
+            body,
           },
           payment !== undefined,
         );
