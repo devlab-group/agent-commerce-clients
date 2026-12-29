@@ -1116,7 +1116,10 @@
         "requests": 2,
         "signatures": 1,
         "error": {
-          "code": "GATEWAY_UNREACHABLE"
+          "code": "GATEWAY_UNREACHABLE",
+          "messageContains": [
+            "a payment may have been sent"
+          ]
         },
         "spentAfter": "0.01"
       }
@@ -1187,7 +1190,10 @@
         "requests": 1,
         "signatures": 0,
         "error": {
-          "code": "GATEWAY_UNREACHABLE"
+          "code": "GATEWAY_UNREACHABLE",
+          "messageExcludes": [
+            "a payment may have been sent"
+          ]
         },
         "spentAfter": "0"
       }

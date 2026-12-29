@@ -207,12 +207,13 @@ export function createAgentCommerceClient(options: AgentCommerceOptions): AgentC
   });
   const http = new x402HTTPClient(x402);
 
-  async function send(url: string, init: RequestInit): Promise<Reply> {
+  async function send(url: string, init: RequestInit, signed = false): Promise<Reply> {
     try {
       const response = await fetchImpl(url, { ...init, signal: AbortSignal.timeout(TIMEOUT_MS) });
       return { status: response.status, headers: response.headers, text: await response.text() };
     } catch {
-      throw new AgentCommerceError('GATEWAY_UNREACHABLE', 'Gateway could not be reached');
+      const suffix = signed ? '; a payment may have been sent' : '';
+      throw new AgentCommerceError('GATEWAY_UNREACHABLE', `Gateway could not be reached${suffix}`);
     }
   }
 
@@ -334,13 +335,17 @@ export function createAgentCommerceClient(options: AgentCommerceOptions): AgentC
     async invoke(resource, input = {}) {
       const url = `${base}/api/resources/${encodeURIComponent(resource)}/invoke`;
       // Keep signed payments at the configured gateway by refusing redirects
-      const post = (headers: Record<string, string> = {}) =>
-        send(url, {
-          method: 'POST',
-          redirect: 'manual',
-          headers: { 'content-type': 'application/json', accept: 'application/json', ...headers },
-          body: JSON.stringify(input),
-        });
+      const post = (payment?: Record<string, string>) =>
+        send(
+          url,
+          {
+            method: 'POST',
+            redirect: 'manual',
+            headers: { 'content-type': 'application/json', accept: 'application/json', ...payment },
+            body: JSON.stringify(input),
+          },
+          payment !== undefined,
+        );
 
       const first = await post();
       if (first.status !== 402) return finish(first, false);

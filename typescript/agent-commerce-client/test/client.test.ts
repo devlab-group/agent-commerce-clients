@@ -465,6 +465,20 @@ describe('discovery of untrusted gateway data', () => {
 });
 
 describe('error messages', () => {
+  it('says a payment may have been sent when the reply to a signed request breaks off mid-body', async () => {
+    const fetch = async (_url: unknown, init?: RequestInit) => {
+      if (!new Headers(init?.headers).has('payment-signature')) return toResponse(PAY[0]!);
+      return new Response(new ReadableStream({ start: (body) => body.error(new TypeError('terminated')) }));
+    };
+    const error = await failure(client({ fetch: fetch as typeof globalThis.fetch }).invoke('report', {}));
+    expect(error.message).toBe('GATEWAY_UNREACHABLE: Gateway could not be reached; a payment may have been sent');
+  });
+
+  it('does not mention a payment when discovery cannot reach the gateway', async () => {
+    const error = await failure(client({ fetch: scripted([{ networkError: true }]).fetch }).listTools());
+    expect(error.message).toBe('GATEWAY_UNREACHABLE: Gateway could not be reached');
+  });
+
   it('never echo backend bodies and only echo well-formed tokens', async () => {
     const hostile = { status: 500, body: { code: 'sk-live_secret', message: 'sk-live_secret', details: 'sk-live_secret' } };
     const error = await failure(client({ fetch: scripted([hostile]).fetch }).invoke('report', {}));
