@@ -4,7 +4,7 @@ import { jsonSchema, tool } from 'ai';
 import type { JSONSchema7, ToolSet } from 'ai';
 
 export { AgentCommerceError } from '@devlab.group/agent-commerce-client';
-export type { AgentCommerceOptions, SpendStore } from '@devlab.group/agent-commerce-client';
+export type { AgentCommerceOptions, Attempt, AttemptStore, SpendStore } from '@devlab.group/agent-commerce-client';
 
 /**
  * Build one AI SDK tool per eligible gateway resource.

@@ -50,9 +50,10 @@ For a paid market report, generation pauses with an approval request, which the 
 to respond and continue.
 
 Options are those of the core client: `gatewayUrl`, `wallet` (a viem account), `networks`, `limits` (`maxPerCall`,
-`maxPerDay`, USDC decimal strings), and the optional `resources`, `allowMainnet`, `approval`, `spendStore` and `fetch`.
-See the [configuration table](https://acg.devlab.group/docs/integrations/buyer-core#configuration). Invalid
-configuration rejects the returned promise.
+`maxPerDay`, both decimal strings in USDC). You can also pass `resources`, `allowMainnet`, `approval`, `spendStore`,
+`attemptStore`, `rpcUrls` and `fetch`. The
+[configuration table](https://acg.devlab.group/docs/integrations/buyer-core#configuration) explains each option.
+If the configuration is invalid, `agentCommerceTools()` returns a rejected promise.
 
 Each tool uses the resource id as its name and the resource's JSON input schema for arguments. Its description includes
 the price (`Costs 0.01 USDC per call.`, `Free.`, or `Paid.` when no fixed price is available).
@@ -121,8 +122,8 @@ altogether.
 
 A limit, payment or gateway failure throws `AgentCommerceError`. The AI SDK passes the error text to the model as a tool
 error, for example `AgentCommerceError: LIMIT_EXCEEDED: Price is above the per-call limit`, so the model can explain the
-failure or try another action. The error carries a `code` (`LIMIT_EXCEEDED`, `NETWORK_NOT_ALLOWED`, `PAYMENT_FAILED`,
-`BACKEND_ERROR`, `GATEWAY_UNREACHABLE`) and no secrets. See the
+failure or try another action. The message omits secrets. The error's `code` is `INPUT_INVALID`, `LIMIT_EXCEEDED`,
+`NETWORK_NOT_ALLOWED`, `PAYMENT_FAILED`, `PAYMENT_UNRESOLVED`, `BACKEND_ERROR` or `GATEWAY_UNREACHABLE`. See the
 [error table](https://acg.devlab.group/docs/integrations/buyer-core#errors).
 
 ## Tests

@@ -63,6 +63,20 @@ key that signs offline and must never be funded.
     `<code>: `, contain each string of `messageContains` and none of `messageExcludes`.
   - `expect.spentAfter`: USDC counted for the day after the call, compared as a decimal value (`"1"` equals `"1.00"`).
 
+- Each `attempts[]` scenario starts with one client and empty spend and attempt stores. The test runs `steps` in order.
+  Each step advances the clock by `after` seconds (default `0`), runs `call` and checks the outcome against `expect`.
+  Gateway `responses` follow the format in `invocations`.
+  - `rpc` sets the mock replies for `rpcUrls`. Omit `rpc` or set `networkError: true` to simulate a connection failure.
+    - `finalizedAfter` gives the finalized block's timestamp in seconds from the start of the scenario (default `0`).
+    - `used` indicates whether the contract has marked the nonce as used (default `false`).
+    - `chainId` defaults to `84532`.
+  - Set `expect.payment` to `same` for an exact match with the previous step's `PAYMENT-SIGNATURE`. Use `new` for the
+    first payment or a different signature.
+  - `expect.error.attemptId` requires an open attempt ID on the error when `true` and no ID when `false`.
+  - `expect.openAttempts` counts the attempts left in the store.
+  - Under `expect`, `requests`, `signatures`, `result`, `error` and `spentAfter` follow the rules for `invocations`.
+    The request count excludes RPC calls.
+
 ## Checklist
 
 1. Resource filtering: `http`, `x402`, `free`, `resources` allowlist - `discovery`.
@@ -73,4 +87,6 @@ key that signs offline and must never be funded.
    `exact`; transfer method other than `eip3009` - `invocations`, `config`.
 6. No retries after payment submission and no redirects during invocation or discovery - `invocations`, `discovery`.
 7. Error handling and error codes - `invocations`, `discovery`.
-8. Payment identifier sent only when the challenge requires it; x402 paid when MPP is listed first - `invocations`.
+8. The client adds a payment ID when offered and uses x402 even when MPP comes first - `invocations`.
+9. The client resends a payment while its outcome is unknown and releases the reservation if the payment expires
+   unused on chain - `attempts`.

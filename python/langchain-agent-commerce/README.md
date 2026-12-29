@@ -82,8 +82,10 @@ result. `approval_middleware()` uses the tools of the last `get_tools()` call.
 
 An `AgentCommerceError` reaches the model as tool output text, for example
 `LIMIT_EXCEEDED: Price 0.01 USDC exceeds the per-call limit of 0.005 USDC`, and the tool message gets the error status.
-It does not crash the agent. Codes: `LIMIT_EXCEEDED`, `NETWORK_NOT_ALLOWED`, `PAYMENT_FAILED`, `BACKEND_ERROR`,
-`GATEWAY_UNREACHABLE`. Configuration errors raise `ValueError` or `TypeError` when the toolkit is created.
+The agent can continue after a tool error. The client reports `INPUT_INVALID`, `LIMIT_EXCEEDED`, `NETWORK_NOT_ALLOWED`,
+`PAYMENT_FAILED`, `PAYMENT_UNRESOLVED`, `BACKEND_ERROR` or `GATEWAY_UNREACHABLE`.
+
+If the configuration is invalid, the toolkit constructor raises `ValueError` or `TypeError`.
 
 ## Tests
 

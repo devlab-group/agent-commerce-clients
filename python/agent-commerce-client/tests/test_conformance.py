@@ -5,6 +5,7 @@ import base64
 import json
 import logging
 import re
+import time
 from decimal import Decimal
 
 import httpx
@@ -16,6 +17,7 @@ from helpers import DAY, SUITE, Gateway, build_config, fixture
 PATHS = ["sync", "async"]
 # The expectation keys this runner checks; a scenario with another key must not pass unchecked
 DISCOVERY_KEYS = {"tools", "toolNames", "needsApproval", "skipped", "error"}
+STEP_KEYS = {"requests", "signatures", "payment", "result", "error", "openAttempts", "spentAfter"}
 INVOCATION_KEYS = {"requests", "signatures", "signedOffer", "paymentIdentifier", "result", "error", "spentAfter"}
 
 
@@ -158,3 +160,77 @@ def test_invocation(scenario, path, monkeypatch):
         else:
             assert payment_id is None
     assert store.add(DAY, 0) == micro(expect["spentAfter"])
+
+
+START = 1_767_268_800
+RPC = "https://rpc.example.com"
+
+
+def rpc_result(chain, request, payment):
+    """Mock the RPC calls for `payment` and reject unexpected methods or parameters"""
+    if chain is None or chain.get("networkError"):
+        raise httpx.ConnectError("connection refused", request=request)
+    question = json.loads(request.content)
+    authorization = payment["payload"]["authorization"]
+    data = "0xe94a0102" + authorization["from"][2:].lower().rjust(64, "0") + authorization["nonce"][2:]
+    params, result = {
+        "eth_chainId": ([], hex(chain.get("chainId", 84532))),
+        "eth_getBlockByNumber": (["finalized", False], {"timestamp": hex(START + chain.get("finalizedAfter", 0))}),
+        "eth_call": (
+            [{"to": payment["accepted"]["asset"], "data": data}, "latest"],
+            "0x" + str(int(chain.get("used", False))).rjust(64, "0"),
+        ),
+    }[question["method"]]
+    assert question["params"] == params
+    return httpx.Response(200, json={"jsonrpc": "2.0", "id": 1, "result": result})
+
+
+@pytest.mark.parametrize("path", PATHS)
+@pytest.mark.parametrize("scenario", SUITE["attempts"], ids=lambda s: s["name"])
+def test_attempts(scenario, path, monkeypatch):
+    sent = gateway = chain = None
+
+    def handler(request):
+        if str(request.url).rstrip("/") == RPC:
+            return rpc_result(chain, request, json.loads(base64.b64decode(sent)))
+        return gateway(request)
+
+    monkeypatch.setattr(core, "_today", lambda: DAY)
+    store, attempts, now = MemorySpendStore(), {}, START
+    monkeypatch.setattr(time, "time", lambda: now)
+    client = AgentCommerceClient(
+        **build_config(
+            scenario["config"], spend_store=store, attempt_store=attempts, transport=httpx.MockTransport(handler)
+        )
+    )
+    for step in scenario["steps"]:
+        expect = step["expect"]
+        assert set(expect) <= STEP_KEYS
+        assert set(step) <= {"after", "call", "rpc", "responses", "expect"}
+        now += step.get("after", 0)
+        gateway, chain = Gateway(step["responses"]), step.get("rpc")
+
+        invoked = step["call"]
+        if "error" in expect:
+            error = expect["error"]
+            with pytest.raises(AgentCommerceError) as raised:
+                call(path, client, "invoke", invoked["resource"], invoked["input"])
+            assert (raised.value.code, raised.value.status) == (error["code"], error.get("status"))
+            assert raised.value.message.startswith(f"{raised.value.code}: ")
+            assert len(raised.value.message) < 200
+            assert all(part in raised.value.message for part in error.get("messageContains", []))
+            assert not any(part in raised.value.message for part in error.get("messageExcludes", []))
+            assert raised.value.attempt_id in attempts if error["attemptId"] else raised.value.attempt_id is None
+        else:
+            result = call(path, client, "invoke", invoked["resource"], invoked["input"])
+            expected = expect["result"]
+            assert (result.status, result.body) == (expected["status"], expected["body"])
+            assert result.payment == fixture(expected["payment"])
+
+        assert len(gateway.requests) == expect["requests"]
+        assert len(gateway.signatures) == expect["signatures"]
+        header = gateway.signatures[0].headers["payment-signature"]
+        assert (header == sent) == (expect["payment"] == "same")
+        sent = header
+        assert len(attempts) == expect["openAttempts"]
+        assert store.add(DAY, 0) == micro(expect["spentAfter"])

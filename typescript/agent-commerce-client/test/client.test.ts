@@ -1,9 +1,13 @@
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { privateKeyToAccount } from 'viem/accounts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AgentCommerceError, createAgentCommerceClient, memorySpendStore } from '../src/index';
-import type { AgentCommerceOptions, SpendStore } from '../src/index';
+import type { AgentCommerceOptions, Attempt, AttemptStore, SpendStore } from '../src/index';
 import { GATEWAY, account, fixture, micro, scripted, signed, toResponse, utcDay } from './support';
 import type { MockResponse, Recorded } from './support';
+import { fileAttemptStore } from '../examples/attempts';
 
 const PAY: MockResponse[] = [
   { status: 402, paymentRequired: 'payment-required.json', bodyFixture: 'payment-required-body.json' },
@@ -367,7 +371,7 @@ describe('payment offers', () => {
   it('reports a failed settlement as PAYMENT_FAILED whatever the HTTP status', async () => {
     const mock = scripted([PAY[0]!, { status: 502, body: {}, paymentResponse: 'payment-response-failed.json' }]);
     const error = await failure(client({ fetch: mock.fetch }).invoke('report', {}));
-    expect(error.message).toBe('PAYMENT_FAILED: Settlement not confirmed (insufficient_funds); the payment may still complete on chain');
+    expect(error.message).toBe('PAYMENT_FAILED: Settlement not confirmed (insufficient_funds); the payment may still complete on chain, repeat the call to check');
     expect(error.status).toBeUndefined();
   });
 });
@@ -528,7 +532,7 @@ describe('error messages', () => {
       return new Response(new ReadableStream({ start: (body) => body.error(new TypeError('terminated')) }));
     };
     const error = await failure(client({ fetch: fetch as typeof globalThis.fetch }).invoke('report', {}));
-    expect(error.message).toBe('GATEWAY_UNREACHABLE: Gateway could not be reached; a payment may have been sent');
+    expect(error.message).toBe('GATEWAY_UNREACHABLE: Gateway could not be reached; a payment may have been sent, repeat the call to check');
   });
 
   it('reports a settled payment without echoing text that is not a hash', async () => {
@@ -542,7 +546,7 @@ describe('error messages', () => {
   it('refuses input that is not JSON data before any request', async () => {
     const mock = scripted([]);
     const error = await failure(client({ fetch: mock.fetch }).invoke('report', { amount: 1n }));
-    expect(error.message).toBe('BACKEND_ERROR: Input is not valid JSON data; nothing was sent');
+    expect(error.message).toBe('INPUT_INVALID: Input is not valid JSON data; nothing was sent');
     expect(error.status).toBeUndefined();
     expect(mock.requests).toHaveLength(0);
   });
@@ -580,8 +584,275 @@ describe('error messages', () => {
   });
 });
 
-it('README shows the verified quickstart', () => {
+it.each(['quickstart', 'attempts'])('README shows the verified %s example', (example) => {
   const root = new URL('../', import.meta.url);
   const readme = readFileSync(new URL('README.md', root), 'utf8');
-  expect(readme).toContain(readFileSync(new URL('examples/quickstart.ts', root), 'utf8').trim());
+  expect(readme).toContain(readFileSync(new URL(`examples/${example}.ts`, root), 'utf8').trim());
+});
+
+describe('payment attempts', () => {
+  const RPC = 'https://rpc.example.com/v2/secret-api-key';
+  const RPCS = { rpcUrls: { 'eip155:84532': RPC } };
+  const INPUT = { topic: 'private topic' };
+  const UNUSED = `0x${'0'.repeat(64)}`;
+  const USED = `0x${'0'.repeat(63)}1`;
+
+  // Mock the RPC endpoint and a gateway that drops replies to signed requests while `lost` is true
+  function shop(lost = true) {
+    const state = {
+      lost,
+      payments: [] as string[],
+      requests: 0,
+      finalizedAt: 0,
+      answers: { eth_chainId: '0x14a34', eth_call: UNUSED } as Record<string, unknown>,
+    };
+    const fetch = async (url: string | URL | Request, init?: RequestInit) => {
+      const payment = new Headers(init?.headers).get('payment-signature');
+      if (String(url) === RPC) {
+        expect(payment).toBeNull();
+        const { method } = JSON.parse(init!.body as string);
+        const answers = { eth_getBlockByNumber: { timestamp: `0x${state.finalizedAt.toString(16)}` }, ...state.answers };
+        return new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: answers[method as keyof typeof answers] }));
+      }
+      state.requests += 1;
+      if (!payment) return toResponse(PAY[0]!);
+      state.payments.push(payment);
+      if (state.lost) throw new TypeError('fetch failed');
+      return toResponse(PAY[1]!);
+    };
+    return Object.assign(state, { fetch: fetch as typeof globalThis.fetch });
+  }
+
+  // Drop the first payment reply and let the next call reach the gateway normally
+  async function loseReply(extra: Partial<AgentCommerceOptions> = {}) {
+    const gateway = shop();
+    const attempts = new Map<string, Attempt>();
+    const spend = memorySpendStore();
+    const buyer = client({ fetch: gateway.fetch, attemptStore: attempts, spendStore: spend, ...extra });
+    const error = await failure(buyer.invoke('report', INPUT));
+    gateway.lost = false;
+    return { gateway, attempts, spend, buyer, error, id: error.attemptId! };
+  }
+
+  // Simulate a store failure on the selected operations
+  function broken(...methods: string[]) {
+    const attempts = new Map<string, Attempt>();
+    const fail = () => {
+      throw new Error('disk full: /secret/path');
+    };
+    const store: AttemptStore = {
+      get: (id) => attempts.get(id),
+      set: async (id, attempt) => {
+        attempts.set(id, attempt);
+        if (methods.includes('set')) fail();
+      },
+      delete: async (id) => (methods.includes('delete') ? fail() : attempts.delete(id)),
+      values: async () => (methods.includes('values') ? fail() : attempts.values()),
+    };
+    return { store, attempts };
+  }
+
+  it.each([{}, [], 'attempts', { get() {}, set() {}, delete() {} }])('refuses %j as attemptStore', (attemptStore) => {
+    expect(() => client({ attemptStore: attemptStore as never })).toThrow(TypeError);
+  });
+
+  it.each(['https://', 'ws://secret-api-key', null, 1])('refuses %j as an RPC URL without echoing it', (url) => {
+    const create = () => client({ rpcUrls: { 'eip155:84532': url as never } });
+    expect(create).toThrow(TypeError);
+    expect(create).not.toThrow('secret-api-key');
+  });
+
+  it('saves the attempt before the payment is sent', async () => {
+    const attempts = new Map<string, Attempt>();
+    const seen: string[] = [];
+    const gateway = shop(false);
+    const fetch = (async (url, init) => {
+      if (new Headers(init?.headers).has('payment-signature')) seen.push(JSON.stringify([...attempts.values()]));
+      return gateway.fetch(url, init);
+    }) as typeof globalThis.fetch;
+
+    await client({ fetch, attemptStore: attempts }).invoke('report', INPUT);
+
+    expect(seen).toHaveLength(1);
+    const [attempt] = JSON.parse(seen[0]!) as Attempt[];
+    const { authorization } = JSON.parse(Buffer.from(gateway.payments[0]!, 'base64').toString()).payload;
+    const [offer] = fixture('payment-required.json').accepts;
+    expect(attempt).toEqual({
+      id: authorization.nonce,
+      call: expect.stringMatching(/^[0-9a-f]{64}$/),
+      resource: 'report',
+      network: offer.network,
+      asset: offer.asset,
+      payer: account.address,
+      amount: offer.amount,
+      day: '2026-11-13',
+      expiresAt: Number(authorization.validBefore),
+      payment: gateway.payments[0],
+    });
+    expect(attempts.size).toBe(0);
+  });
+
+  it('resends the saved payment after a restart', async () => {
+    const { gateway, attempts } = await loseReply();
+    const saved = new Map<string, Attempt>(JSON.parse(JSON.stringify([...attempts])));
+    const result = await client({ fetch: gateway.fetch, attemptStore: saved }).invoke('report', INPUT);
+    expect(result.body).toEqual({ ok: true });
+    expect(gateway.payments).toHaveLength(2);
+    expect(gateway.payments[1]).toBe(gateway.payments[0]);
+    expect(saved.size).toBe(0);
+  });
+
+  it('the documented file store survives a restart and is private to its owner', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'acg-attempts-'));
+    try {
+      const path = join(directory, 'attempts.json');
+      const { gateway } = await loseReply({ attemptStore: fileAttemptStore(path) });
+      expect(statSync(path).mode & 0o077).toBe(0);
+      expect(readFileSync(path, 'utf8')).not.toContain(INPUT.topic);
+      await client({ fetch: gateway.fetch, attemptStore: fileAttemptStore(path) }).invoke('report', INPUT);
+      expect(gateway.payments).toHaveLength(2);
+      expect(gateway.payments[1]).toBe(gateway.payments[0]);
+      expect(readFileSync(path, 'utf8')).toBe('[]');
+    } finally {
+      rmSync(directory, { recursive: true });
+    }
+  });
+
+  it.each<[string, Partial<AgentCommerceOptions>, string]>([
+    ['payer', { wallet: privateKeyToAccount(`0x${'11'.repeat(32)}`) }, 'report'],
+    ['gateway', { gatewayUrl: 'https://other.example.com' }, 'report'],
+    ['gateway path', { gatewayUrl: `${GATEWAY}/shop` }, 'report'],
+    ['resource', {}, 'other'],
+  ])('never resends a payment for another %s', async (_name, other, resource) => {
+    const { gateway, attempts } = await loseReply();
+    await client({ fetch: gateway.fetch, attemptStore: attempts, ...other }).invoke(resource, INPUT);
+    expect(new Set(gateway.payments).size).toBe(2);
+    expect(attempts.size).toBe(1);
+  });
+
+  // Keep the reservation if cleanup fails because the store may still hold a usable payment
+  it.each([
+    [['set'], 0n],
+    [['set', 'delete'], 10_000n],
+  ])('sends nothing when the attempt cannot be saved (%j fails)', async (methods, spent) => {
+    const gateway = shop();
+    const spend = memorySpendStore();
+    const { store } = broken(...methods);
+    const error = await failure(client({ fetch: gateway.fetch, attemptStore: store, spendStore: spend }).invoke('report', {}));
+    expect(error.message).toBe('PAYMENT_FAILED: Payment attempt could not be saved; nothing was sent');
+    expect(error.attemptId).toBeUndefined();
+    expect(gateway.payments).toEqual([]);
+    expect(await spend.add(utcDay(), 0n)).toBe(spent);
+  });
+
+  it('sends nothing when attempts cannot be read', async () => {
+    const gateway = shop();
+    const error = await failure(client({ fetch: gateway.fetch, attemptStore: broken('values').store }).invoke('report', {}));
+    expect(error.message).toBe('PAYMENT_FAILED: Payment attempts could not be read; nothing was sent');
+    expect(gateway.requests).toBe(0);
+  });
+
+  it('returns a paid result even if its attempt cannot be closed', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { store, attempts } = broken('delete');
+    const result = await client({ fetch: shop(false).fetch, attemptStore: store }).invoke('report', {});
+    expect(result.body).toEqual({ ok: true });
+    expect(warn.mock.calls).toEqual([[`agent-commerce: payment attempt ${[...attempts.keys()][0]} could not be closed`]]);
+  });
+
+  it('pays separately for an identical call made while the first is in flight', async () => {
+    const gateway = shop(false);
+    const attempts = new Map<string, Attempt>();
+    const spend = memorySpendStore();
+    // Delay the first payment reply until the second call finishes
+    let release = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const fetch = (async (url, init) => {
+      const reply = await gateway.fetch(url, init);
+      if (gateway.payments.length === 1 && new Headers(init?.headers).has('payment-signature')) await held;
+      return reply;
+    }) as typeof globalThis.fetch;
+    const buyer = client({ fetch, attemptStore: attempts, spendStore: spend });
+
+    const first = buyer.invoke('report', {});
+    await vi.waitFor(() => expect(gateway.payments).toHaveLength(1));
+    await buyer.invoke('report', {});
+    release();
+    await first;
+
+    expect(new Set(gateway.payments).size).toBe(2);
+    expect(await spend.add(utcDay(), 0n)).toBe(20_000n);
+    expect(attempts.size).toBe(0);
+  });
+
+  it.each([
+    [UNUSED, 0, 'unpaid', 0, 0n],
+    [UNUSED, -1, 'pending', 1, 10_000n],
+    [USED, 0, 'paid', 1, 10_000n],
+    [USED, -1, 'paid', 1, 10_000n],
+  ])('checkAttempt with state %s and finality %i s from expiry is %s', async (used, expiredFor, status, left, spent) => {
+    const { gateway, attempts, spend, buyer, id } = await loseReply(RPCS);
+    gateway.answers.eth_call = used;
+    gateway.finalizedAt = attempts.get(id)!.expiresAt + expiredFor;
+    expect(await buyer.checkAttempt(id)).toBe(status);
+    expect([attempts.size, await spend.add(utcDay(), 0n)]).toEqual([left, spent]);
+    // Checking a closed attempt again must leave the daily total unchanged
+    expect(await buyer.checkAttempt(id)).toBe(status === 'unpaid' ? undefined : status);
+    expect(await spend.add(utcDay(), 0n)).toBe(spent);
+    expect(gateway.requests).toBe(2);
+  });
+
+  it('checkAttempt without an RPC endpoint is unknown', async () => {
+    const { attempts, buyer, id } = await loseReply();
+    expect(await buyer.checkAttempt(id)).toBe('unknown');
+    expect(await buyer.checkAttempt(`0x${'00'.repeat(32)}`)).toBeUndefined();
+    expect(attempts.size).toBe(1);
+  });
+
+  it('returns an unpaid amount once when it is checked several times at once', async () => {
+    const { gateway, attempts, spend, buyer, id } = await loseReply(RPCS);
+    gateway.finalizedAt = attempts.get(id)!.expiresAt;
+    await spend.add(utcDay(), 500_000n);
+    await Promise.all(Array.from({ length: 5 }, () => buyer.checkAttempt(id)));
+    expect(await spend.add(utcDay(), 0n)).toBe(500_000n);
+  });
+
+  it('returns an unpaid amount to the day it was reserved', async () => {
+    const { gateway, attempts, spend, buyer, id } = await loseReply(RPCS);
+    gateway.finalizedAt = attempts.get(id)!.expiresAt;
+    vi.setSystemTime(new Date('2026-11-14T00:00:01Z'));
+    await buyer.invoke('report', INPUT);
+    expect(new Set(gateway.payments).size).toBe(2);
+    expect([await spend.add('2026-11-13', 0n), await spend.add('2026-11-14', 0n)]).toEqual([0n, 10_000n]);
+  });
+
+  it.each<Record<string, unknown>>([
+    { eth_call: '0x' },
+    { eth_call: null },
+    { eth_call: `0x${'0'.repeat(63)}2` },
+    { eth_chainId: null },
+    { eth_chainId: 'x' },
+    { eth_getBlockByNumber: null },
+    { eth_getBlockByNumber: { timestamp: null } },
+    { eth_getBlockByNumber: {} },
+  ])('never frees the payment on the odd RPC answer %j', async (answers) => {
+    const { gateway, attempts, spend, buyer, id } = await loseReply(RPCS);
+    gateway.finalizedAt = attempts.get(id)!.expiresAt;
+    Object.assign(gateway.answers, answers);
+    expect(await buyer.checkAttempt(id)).toBe('unknown');
+    expect([attempts.size, await spend.add(utcDay(), 0n)]).toEqual([1, 10_000n]);
+  });
+
+  it('never names a failing RPC endpoint', async () => {
+    const fetch = (async (url, init) => {
+      if (String(url) === RPC) return new Response('rate limited', { status: 500 });
+      return new Headers(init?.headers).has('payment-signature') ? new Response(null, { status: 503 }) : toResponse(PAY[0]!);
+    }) as typeof globalThis.fetch;
+    const buyer = client({ fetch, ...RPCS });
+    const first = await failure(buyer.invoke('report', {}));
+    const second = await failure(buyer.invoke('report', {}));
+    expect(second.code).toBe('PAYMENT_UNRESOLVED');
+    expect(second.attemptId).toBe(first.attemptId);
+    expect(second.message).not.toContain('secret-api-key');
+  });
 });

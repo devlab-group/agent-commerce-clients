@@ -49,18 +49,20 @@ implementation and can also run while an event loop is active.
 
 ## Configuration
 
-| Argument        | Required | Meaning                                                                          |
-| --------------- | -------- | -------------------------------------------------------------------------------- |
-| `gateway_url`   | Yes      | Gateway base URL using `http` or `https` with no query string or fragment        |
-| `signer`        | Yes      | Wallet object, for example an `eth_account` account. A raw key string is refused |
-| `networks`      | Yes      | Allowed networks from the table below, for example `["eip155:84532"]`            |
-| `max_per_call`  | Yes      | Limit per invocation in USDC, a decimal string with up to 6 decimals             |
-| `max_per_day`   | Yes      | Limit per UTC day in USDC                                                        |
-| `resources`     | No       | Allowlist of resource ids; every eligible resource when omitted                  |
-| `allow_mainnet` | No       | Must be `True` before any mainnet network is accepted                            |
-| `approval`      | No       | `"paid"` (default), `"always"` or `"never"`: which tools carry `needs_approval`  |
-| `spend_store`   | No       | Daily spending counter; process memory by default                                |
-| `transport`     | No       | HTTP transport override for tests; closed after each call                        |
+| Argument        | Required | Meaning                                                                                  |
+| --------------- | -------- | ---------------------------------------------------------------------------------------- |
+| `gateway_url`   | Yes      | Gateway base URL using `http` or `https` with no query string or fragment                |
+| `signer`        | Yes      | Wallet object, for example an `eth_account` account. A raw key string is refused         |
+| `networks`      | Yes      | Allowed networks from the table below, for example `["eip155:84532"]`                    |
+| `max_per_call`  | Yes      | Limit per invocation in USDC, a decimal string with up to 6 decimals                     |
+| `max_per_day`   | Yes      | Limit per UTC day in USDC                                                                |
+| `resources`     | No       | Allowlist of resource ids; every eligible resource when omitted                          |
+| `allow_mainnet` | No       | Must be `True` before any mainnet network is accepted                                    |
+| `approval`      | No       | `"paid"` (default), `"always"` or `"never"`: which tools carry `needs_approval`          |
+| `spend_store`   | No       | Daily spending counter; process memory by default                                        |
+| `attempt_store` | No       | Open [payment attempts](#payment-attempts). The default store keeps them in memory       |
+| `rpc_urls`      | No       | JSON-RPC URL for each network where the client checks payments on chain                  |
+| `transport`     | No       | HTTP transport override for tests; closed after each call                                |
 
 Invalid configuration raises `ValueError` or `TypeError` during client construction. `resources=[]` excludes every
 resource; leave it as `None` to include all eligible resources.
@@ -91,12 +93,13 @@ again, and the amount (USDC base units, 6 decimals) must not exceed `max_per_cal
 against `max_per_day`. A refusal raises `AgentCommerceError` before a signature exists. The model calling a tool cannot
 change any limit.
 
-Each invocation sends at most one request with `PAYMENT-SIGNATURE` and does not retry it. When a resource requires a
-payment identifier (x402's `payment-identifier` extension), the client generates a fresh random `id` for each payment.
+If the challenge includes the x402 `payment-identifier` extension, the client assigns a random `id` to each new payment.
+Each invocation sends at most one request with `PAYMENT-SIGNATURE` and never retries it automatically.
 
-If signing fails, the client sends no payment and releases the reservation for the original UTC day. After signing,
-the amount still counts toward the daily limit even if the gateway rejects the payment. The client can't always tell
-whether funds moved.
+If signing fails, the client releases the reservation for the original UTC day without sending a payment.
+If the client can't save the payment, it sends nothing and releases the reservation only after
+clearing any partial write. Once sent, the payment counts toward the daily limit even if the gateway rejects it.
+The client releases that amount only if an open attempt expires unused on chain.
 
 To share the daily counter between processes, pass a `spend_store` with an atomic `add` method:
 
@@ -105,6 +108,70 @@ class SpendStore:
     def add(self, day: str, amount: int) -> int:
         """Add `amount` micro-USDC (negative to roll back) to `day` (UTC, YYYY-MM-DD); return the new total."""
 ```
+
+## Payment attempts
+
+The client saves each signed payment before sending it. If you lose the reply, look for `attempt_id` on the error.
+To recover the result, call `invoke` again with the same wallet, gateway, resource and input.
+
+Set `rpc_urls` to a mapping of networks to trusted endpoints, such as `{"eip155:84532": "https://sepolia.base.org"}`.
+If the chain confirms that the payment expired unused, the client releases the reservation for the original UTC day
+and starts a fresh call that may incur a new charge. Otherwise it resends the saved payment, which can settle only once.
+
+On a repeat call, the gateway can return a stored result if redelivery is enabled. If the client resends the payment
+and loses the reply, it raises `GATEWAY_UNREACHABLE`. If the reply arrives without a result, it raises
+`PAYMENT_UNRESOLVED`. When that error has no attempt ID, another call can charge you again. For example, if the
+gateway refuses an expired payment and the network has no configured RPC URL, the client closes the attempt and
+warns once that you "may have been charged".
+
+To check an open attempt without contacting the gateway, call `check_attempt(error.attempt_id)` or await
+`acheck_attempt(error.attempt_id)`. Both return `paid`, `unpaid`, `pending` or `unknown`. If the attempt isn't open,
+both return `None`. See
+[docs/buyer-core.md](https://github.com/devlab-group/agent-commerce-clients/blob/master/docs/buyer-core.md#payment-attempts)
+for the full retry rules.
+
+To keep attempts across restarts, pass a mutable mapping from IDs to `Attempt` objects as `attempt_store`.
+The file store below supports one process at a time.
+
+```python
+import json
+import os
+from dataclasses import asdict
+from threading import Lock
+
+from agent_commerce_client import Attempt
+
+
+class FileAttempts(dict):
+    """Open payment attempts in a file, for one process at a time"""
+
+    def __init__(self, path: str) -> None:
+        self._path = path
+        self._lock = Lock()
+        if os.path.exists(path):
+            with open(path) as file:
+                self.update({id: Attempt(**fields) for id, fields in json.load(file).items()})
+
+    def __setitem__(self, id: str, attempt: Attempt) -> None:
+        with self._lock:
+            super().__setitem__(id, attempt)
+            self._save()
+
+    def pop(self, id: str, default: Attempt | None = None) -> Attempt | None:
+        with self._lock:
+            attempt = super().pop(id, default)
+            self._save()
+            return attempt
+
+    def _save(self) -> None:
+        temporary = os.open(f"{self._path}.tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with open(temporary, "w") as file:
+            json.dump({id: asdict(attempt) for id, attempt in self.items()}, file)
+        os.replace(f"{self._path}.tmp", self._path)
+```
+
+Restrict access to the file. The signed payment can grant access to the paid response. Keep `spend_store` as durable
+as the attempt store so you don't subtract old reservations from a daily total that has reset.
 
 ## Resources and tools
 
@@ -119,21 +186,26 @@ you trust.
 
 ## Errors
 
-`AgentCommerceError` has `code`, `message` and `status`. The message starts with the code, for example
-`LIMIT_EXCEEDED: Price 0.01 USDC exceeds the per-call limit of 0.005 USDC`, because frameworks often show a model only
-the message. Client-generated messages omit keys, headers and backend bodies. They may include a gateway error code such
-as `INPUT_INVALID`, an x402 reason such as `invalid_payload`, or a valid transaction hash for an unconfirmed settlement.
+`AgentCommerceError` includes a `code`, a `message` and an HTTP `status` when available. If the error refers to an
+open payment, `attempt_id` identifies it. Some frameworks show the model only the message, so it starts with the code,
+as in `LIMIT_EXCEEDED: Price 0.01 USDC exceeds the per-call limit of 0.005 USDC`.
 
-| Code                  | When                                                                                                                                                                                                                                                                                                                                            |
-| --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `LIMIT_EXCEEDED`      | The price is above the per-call limit or the remaining daily allowance                                                                                                                                                                                                                                                                          |
-| `NETWORK_NOT_ALLOWED` | The gateway offered no `exact` USDC payment on an allowed network                                                                                                                                                                                                                                                                               |
-| `PAYMENT_FAILED`      | The gateway refused the signed payment, or could not confirm settlement; the message then says the payment may still complete on chain                                                                                                                                                                                                          |
-| `BACKEND_ERROR`       | Any other non-2xx response, including redirects and an initial `402` without a readable x402 challenge. The error includes the HTTP status. If JSON encoding fails, `status` is `None` and the client sends no request.                                                                                                                         |
-| `GATEWAY_UNREACHABLE` | The client couldn't reach the gateway or read the full response within 60 seconds.                                                                                                                                                                                                                                                              |
+Client messages omit keys, headers and backend bodies. They can include a gateway code such as `INPUT_INVALID`, an
+x402 reason such as `invalid_payload` or a valid transaction hash if the gateway couldn't confirm settlement.
 
-After a signed request, `BACKEND_ERROR` and `GATEWAY_UNREACHABLE` warn that a payment may have been sent.
-If `PAYMENT-RESPONSE` confirms settlement, `BACKEND_ERROR` reports that the payment settled.
+| Code                  | When                                                                                                                                        |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| `INPUT_INVALID`       | The client couldn't encode the input as JSON. It sent no request.                                                                           |
+| `LIMIT_EXCEEDED`      | The price is above the per-call limit or the remaining daily allowance                                                                      |
+| `NETWORK_NOT_ALLOWED` | The gateway offered no `exact` USDC payment on an allowed network                                                                           |
+| `PAYMENT_FAILED`      | The gateway refused the signed payment, or could not confirm settlement; the message then says the payment may still complete on chain      |
+| `PAYMENT_UNRESOLVED`  | The client resent a saved payment but couldn't retrieve the result. It didn't sign a new payment.                                           |
+| `BACKEND_ERROR`       | Other HTTP errors, redirects or an initial `402` with an unreadable or missing x402 challenge. The error includes the HTTP status.          |
+| `GATEWAY_UNREACHABLE` | The client couldn't reach the gateway or read the full response within 60 seconds.                                                          |
+
+If a signed request fails with `BACKEND_ERROR` or `GATEWAY_UNREACHABLE`, the message warns that the client may have
+sent the payment and suggests repeating the call. If `PAYMENT-RESPONSE` confirms settlement, `BACKEND_ERROR` says
+the payment settled.
 
 ## Not supported
 

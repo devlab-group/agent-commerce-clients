@@ -17,8 +17,8 @@ import { readFileSync } from 'node:fs';
 import { createPublicClient, erc20Abi, http, parseUnits } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { beforeAll, describe, expect, it } from 'vitest';
-import { AgentCommerceError } from '@devlab.group/agent-commerce-client';
-import type { InvokeResult } from '@devlab.group/agent-commerce-client';
+import { AgentCommerceError, createAgentCommerceClient } from '@devlab.group/agent-commerce-client';
+import type { Attempt, InvokeResult } from '@devlab.group/agent-commerce-client';
 import { agentCommerceTools } from '../src/index';
 
 const env = process.env;
@@ -108,4 +108,43 @@ describe.skipIf(env.ACG_E2E !== '1')('e2e: AI SDK tool pays a real gateway', () 
     expect(balanceAfter).toBe(balanceBefore);
     expect(receiptsAfter.map((r) => r.id)).toEqual(receiptsBefore.map((r) => r.id));
   }, 60_000);
+
+  it('charges a payment whose reply was lost once when the call is repeated', async () => {
+    let losing = true;
+    const attemptStore = new Map<string, Attempt>();
+    const client = createAgentCommerceClient({
+      gatewayUrl: GATEWAY,
+      wallet,
+      networks: [NETWORK],
+      limits: { maxPerCall: '0.05', maxPerDay: '1.00' },
+      attemptStore,
+      rpcUrls: { [NETWORK]: RPC },
+      // Let the gateway process the signed request before dropping its reply
+      fetch: async (url, init) => {
+        const reply = await fetch(url, init);
+        if (!losing || !new Headers(init?.headers).has('payment-signature')) return reply;
+        await reply.text();
+        throw new TypeError('connection lost');
+      },
+    });
+    const before = await balance();
+
+    const lost = await client.invoke(RESOURCE, INPUT).catch((error: unknown) => error);
+    expect(lost).toMatchObject({ code: 'GATEWAY_UNREACHABLE' });
+    // Allow time for the public RPC node to report the used nonce
+    const { attemptId } = lost as AgentCommerceError;
+    await expect.poll(() => client.checkAttempt(attemptId!), { timeout: 20_000, interval: 1000 }).toBe('paid');
+
+    losing = false;
+    // Expect the stored result if the gateway can redeliver it, or PAYMENT_UNRESOLVED otherwise
+    const outcome = await client.invoke(RESOURCE, INPUT).then(
+      (result) => result.status,
+      (error: AgentCommerceError) => error.code,
+    );
+    expect([200, 'PAYMENT_UNRESOLVED']).toContain(outcome);
+    expect(attemptStore.size).toBe(0);
+    const after = await balance();
+    console.log(`e2e lost reply: repeat gave ${outcome}, balance ${before} -> ${after} base units`);
+    expect(after).toBe(before - PRICE);
+  }, 120_000);
 });

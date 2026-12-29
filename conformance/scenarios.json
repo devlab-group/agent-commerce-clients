@@ -141,6 +141,33 @@
         "approval": "sometimes"
       },
       "expect": "error"
+    },
+    {
+      "name": "rpcUrls for a configured network is valid",
+      "config": {
+        "rpcUrls": {
+          "eip155:84532": "https://rpc.example.com"
+        }
+      },
+      "expect": "ok"
+    },
+    {
+      "name": "rpcUrls for a network outside networks is refused",
+      "config": {
+        "rpcUrls": {
+          "eip155:8453": "https://rpc.example.com"
+        }
+      },
+      "expect": "error"
+    },
+    {
+      "name": "rpcUrls that is not http or https is refused",
+      "config": {
+        "rpcUrls": {
+          "eip155:84532": "wss://rpc.example.com"
+        }
+      },
+      "expect": "error"
     }
   ],
   "discovery": [
@@ -537,7 +564,7 @@
       }
     },
     {
-      "name": "optional payment identifier is left out",
+      "name": "optional payment identifier is sent with the payment",
       "config": {},
       "call": {
         "resource": "report",
@@ -563,7 +590,7 @@
       "expect": {
         "requests": 2,
         "signatures": 1,
-        "paymentIdentifier": false,
+        "paymentIdentifier": true,
         "signedOffer": {
           "network": "eip155:84532",
           "amount": "10000",
@@ -1348,6 +1375,1867 @@
         },
         "spentAfter": "0"
       }
+    }
+  ],
+  "attempts": [
+    {
+      "name": "repeating a call after a lost reply resends the same payment",
+      "config": {},
+      "steps": [
+        {
+          "call": {
+            "resource": "report",
+            "input": {
+              "topic": "x",
+              "page": 1
+            }
+          },
+          "responses": [
+            {
+              "status": 402,
+              "paymentRequired": "payment-required.json",
+              "bodyFixture": "payment-required-body.json"
+            },
+            {
+              "networkError": true
+            }
+          ],
+          "expect": {
+            "requests": 2,
+            "signatures": 1,
+            "payment": "new",
+            "error": {
+              "code": "GATEWAY_UNREACHABLE",
+              "attemptId": true,
+              "messageContains": [
+                "a payment may have been sent",
+                "repeat the call"
+              ]
+            },
+            "openAttempts": 1,
+            "spentAfter": "0.01"
+          }
+        },
+        {
+          "call": {
+            "resource": "report",
+            "input": {
+              "topic": "x",
+              "page": 1
+            }
+          },
+          "responses": [
+            {
+              "status": 200,
+              "body": {
+                "ok": true
+              },
+              "paymentResponse": "payment-response.json",
+              "headers": {
+                "Idempotent-Replayed": "true"
+              }
+            }
+          ],
+          "expect": {
+            "requests": 1,
+            "signatures": 1,
+            "payment": "same",
+            "result": {
+              "status": 200,
+              "body": {
+                "ok": true
+              },
+              "payment": "payment-response.json"
+            },
+            "openAttempts": 0,
+            "spentAfter": "0.01"
+          }
+        },
+        {
+          "call": {
+            "resource": "report",
+            "input": {
+              "topic": "x",
+              "page": 1
+            }
+          },
+          "responses": [
+            {
+              "status": 402,
+              "paymentRequired": "payment-required.json",
+              "bodyFixture": "payment-required-body.json"
+            },
+            {
+              "status": 200,
+              "body": {
+                "ok": true
+              },
+              "paymentResponse": "payment-response.json"
+            }
+          ],
+          "expect": {
+            "requests": 2,
+            "signatures": 1,
+            "payment": "new",
+            "result": {
+              "status": 200,
+              "body": {
+                "ok": true
+              },
+              "payment": "payment-response.json"
+            },
+            "openAttempts": 0,
+            "spentAfter": "0.02"
+          }
+        }
+      ]
+    },
+    {
+      "name": "the same input with its keys in another order is the same call",
+      "config": {},
+      "steps": [
+        {
+          "call": {
+            "resource": "report",
+            "input": {
+              "topic": "x",
+              "page": 1
+            }
+          },
+          "responses": [
+            {
+              "status": 402,
+              "paymentRequired": "payment-required.json",
+              "bodyFixture": "payment-required-body.json"
+            },
+            {
+              "networkError": true
+            }
+          ],
+          "expect": {
+            "requests": 2,
+            "signatures": 1,
+            "payment": "new",
+            "error": {
+              "code": "GATEWAY_UNREACHABLE",
+              "attemptId": true,
+              "messageContains": [
+                "a payment may have been sent",
+                "repeat the call"
+              ]
+            },
+            "openAttempts": 1,
+            "spentAfter": "0.01"
+          }
+        },
+        {
+          "call": {
+            "resource": "report",
+            "input": {
+              "page": 1,
+              "topic": "x"
+            }
+          },
+          "responses": [
+            {
+              "status": 200,
+              "body": {
+                "ok": true
+              },
+              "paymentResponse": "payment-response.json",
+              "headers": {
+                "Idempotent-Replayed": "true"
+              }
+            }
+          ],
+          "expect": {
+            "requests": 1,
+            "signatures": 1,
+            "payment": "same",
+            "result": {
+              "status": 200,
+              "body": {
+                "ok": true
+              },
+              "payment": "payment-response.json"
+            },
+            "openAttempts": 0,
+            "spentAfter": "0.01"
+          }
+        }
+      ]
+    },
+    {
+      "name": "another input is another call",
+      "config": {},
+      "steps": [
+        {
+          "call": {
+            "resource": "report",
+            "input": {
+              "topic": "x",
+              "page": 1
+            }
+          },
+          "responses": [
+            {
+              "status": 402,
+              "paymentRequired": "payment-required.json",
+              "bodyFixture": "payment-required-body.json"
+            },
+            {
+              "networkError": true
+            }
+          ],
+          "expect": {
+            "requests": 2,
+            "signatures": 1,
+            "payment": "new",
+            "error": {
+              "code": "GATEWAY_UNREACHABLE",
+              "attemptId": true,
+              "messageContains": [
+                "a payment may have been sent",
+                "repeat the call"
+              ]
+            },
+            "openAttempts": 1,
+            "spentAfter": "0.01"
+          }
+        },
+        {
+          "call": {
+            "resource": "report",
+            "input": {
+              "topic": "y",
+              "page": 1
+            }
+          },
+          "responses": [
+            {
+              "status": 402,
+              "paymentRequired": "payment-required.json",
+              "bodyFixture": "payment-required-body.json"
+            },
+            {
+              "status": 200,
+              "body": {
+                "ok": true
+              },
+              "paymentResponse": "payment-response.json"
+            }
+          ],
+          "expect": {
+            "requests": 2,
+            "signatures": 1,
+            "payment": "new",
+            "result": {
+              "status": 200,
+              "body": {
+                "ok": true
+              },
+              "payment": "payment-response.json"
+            },
+            "openAttempts": 1,
+            "spentAfter": "0.02"
+          }
+        }
+      ]
+    },
+    {
+      "name": "a backend error after signing keeps the payment for the next call",
+      "config": {},
+      "steps": [
+        {
+          "call": {
+            "resource": "report",
+            "input": {
+              "topic": "x",
+              "page": 1
+            }
+          },
+          "responses": [
+            {
+              "status": 402,
+              "paymentRequired": "payment-required.json",
+              "bodyFixture": "payment-required-body.json"
+            },
+            {
+              "status": 502,
+              "body": {
+                "status": "error",
+                "code": "BACKEND_ERROR",
+                "message": "Backend returned an error"
+              }
+            }
+          ],
+          "expect": {
+            "requests": 2,
+            "signatures": 1,
+            "payment": "new",
+            "error": {
+              "code": "BACKEND_ERROR",
+              "status": 502,
+              "attemptId": true,
+              "messageContains": [
+                "a payment may have been sent",
+                "repeat the call"
+              ]
+            },
+            "openAttempts": 1,
+            "spentAfter": "0.01"
+          }
+        },
+        {
+          "call": {
+            "resource": "report",
+            "input": {
+              "topic": "x",
+              "page": 1
+            }
+          },
+          "responses": [
+            {
+              "status": 200,
+              "body": {
+                "ok": true
+              },
+              "paymentResponse": "payment-response.json"
+            }
+          ],
+          "expect": {
+            "requests": 1,
+            "signatures": 1,
+            "payment": "same",
+            "result": {
+              "status": 200,
+              "body": {
+                "ok": true
+              },
+              "payment": "payment-response.json"
+            },
+            "openAttempts": 0,
+            "spentAfter": "0.01"
+          }
+        }
+      ]
+    },
+    {
+      "name": "an unconfirmed settlement keeps the payment for the next call",
+      "config": {},
+      "steps": [
+        {
+          "call": {
+            "resource": "report",
+            "input": {
+              "topic": "x",
+              "page": 1
+            }
+          },
+          "responses": [
+            {
+              "status": 402,
+              "paymentRequired": "payment-required.json",
+              "bodyFixture": "payment-required-body.json"
+            },
+            {
+              "status": 502,
+              "paymentResponse": "payment-response-pending.json",
+              "body": {
+                "status": "error"
+              }
+            }
+          ],
+          "expect": {
+            "requests": 2,
+            "signatures": 1,
+            "payment": "new",
+            "error": {
+              "code": "PAYMENT_FAILED",
+              "attemptId": true,
+              "messageContains": [
+                "may still complete on chain",
+                "repeat the call"
+              ]
+            },
+            "openAttempts": 1,
+            "spentAfter": "0.01"
+          }
+        },
+        {
+          "call": {
+            "resource": "report",
+            "input": {
+              "topic": "x",
+              "page": 1
+            }
+          },
+          "responses": [
+            {
+              "status": 200,
+              "body": {
+                "ok": true
+              },
+              "paymentResponse": "payment-response.json",
+              "headers": {
+                "Idempotent-Replayed": "true"
+              }
+            }
+          ],
+          "expect": {
+            "requests": 1,
+            "signatures": 1,
+            "payment": "same",
+            "result": {
+              "status": 200,
+              "body": {
+                "ok": true
+              },
+              "payment": "payment-response.json"
+            },
+            "openAttempts": 0,
+            "spentAfter": "0.01"
+          }
+        }
+      ]
+    },
+    {
+      "name": "an unconfirmed settlement on a 2xx response keeps the payment too",
+      "config": {},
+      "steps": [
+        {
+          "call": {
+            "resource": "report",
+            "input": {
+              "topic": "x",
+              "page": 1
+            }
+          },
+          "responses": [
+            {
+              "status": 402,
+              "paymentRequired": "payment-required.json",
+              "bodyFixture": "payment-required-body.json"
+            },
+            {
+              "status": 200,
+              "paymentResponse": "payment-response-pending.json",
+              "body": {
+                "ok": true
+              }
+            }
+          ],
+          "expect": {
+            "requests": 2,
+            "signatures": 1,
+            "payment": "new",
+            "error": {
+              "code": "PAYMENT_FAILED",
+              "attemptId": true,
+              "messageContains": [
+                "may still complete on chain",
+                "repeat the call"
+              ]
+            },
+            "openAttempts": 1,
+            "spentAfter": "0.01"
+          }
+        },
+        {
+          "call": {
+            "resource": "report",
+            "input": {
+              "topic": "x",
+              "page": 1
+            }
+          },
+          "responses": [
+            {
+              "status": 200,
+              "body": {
+                "ok": true
+              },
+              "paymentResponse": "payment-response.json",
+              "headers": {
+                "Idempotent-Replayed": "true"
+              }
+            }
+          ],
+          "expect": {
+            "requests": 1,
+            "signatures": 1,
+            "payment": "same",
+            "result": {
+              "status": 200,
+              "body": {
+                "ok": true
+              },
+              "payment": "payment-response.json"
+            },
+            "openAttempts": 0,
+            "spentAfter": "0.01"
+          }
+        }
+      ]
+    },
+    {
+      "name": "a refused payment is not kept",
+      "config": {},
+      "steps": [
+        {
+          "call": {
+            "resource": "report",
+            "input": {
+              "topic": "x",
+              "page": 1
+            }
+          },
+          "responses": [
+            {
+              "status": 402,
+              "paymentRequired": "payment-required.json",
+              "bodyFixture": "payment-required-body.json"
+            },
+            {
+              "status": 402,
+              "paymentRequired": "payment-required-rejected.json",
+              "bodyFixture": "payment-rejected-body.json"
+            }
+          ],
+          "expect": {
+            "requests": 2,
+            "signatures": 1,
+            "payment": "new",
+            "error": {
+              "code": "PAYMENT_FAILED",
+              "attemptId": false
+            },
+            "openAttempts": 0,
+            "spentAfter": "0.01"
+          }
+        },
+        {
+          "call": {
+            "resource": "report",
+            "input": {
+              "topic": "x",
+              "page": 1
+            }
+          },
+          "responses": [
+            {
+              "status": 402,
+              "paymentRequired": "payment-required.json",
+              "bodyFixture": "payment-required-body.json"
+            },
+            {
+              "status": 200,
+              "body": {
+                "ok": true
+              },
+              "paymentResponse": "payment-response.json"
+            }
+          ],
+          "expect": {
+            "requests": 2,
+            "signatures": 1,
+            "payment": "new",
+            "result": {
+              "status": 200,
+              "body": {
+                "ok": true
+              },
+              "payment": "payment-response.json"
+            },
+            "openAttempts": 0,
+            "spentAfter": "0.02"
+          }
+        }
+      ]
+    },
+    {
+      "name": "a settled payment without a result is reported once and not kept",
+      "config": {},
+      "steps": [
+        {
+          "call": {
+            "resource": "report",
+            "input": {
+              "topic": "x",
+              "page": 1
+            }
+          },
+          "responses": [
+            {
+              "status": 402,
+              "paymentRequired": "payment-required.json",
+              "bodyFixture": "payment-required-body.json"
+            },
+            {
+              "status": 502,
+              "body": {
+                "status": "error",
+                "code": "BACKEND_ERROR",
+                "message": "Backend returned an error"
+              },
+              "paymentResponse": "payment-response.json"
+            }
+          ],
+          "expect": {
+            "requests": 2,
+            "signatures": 1,
+            "payment": "new",
+            "error": {
+              "code": "BACKEND_ERROR",
+              "status": 502,
+              "attemptId": false,
+              "messageContains": [
+                "the payment was settled"
+              ]
+            },
+            "openAttempts": 0,
+            "spentAfter": "0.01"
+          }
+        },
+        {
+          "call": {
+            "resource": "report",
+            "input": {
+              "topic": "x",
+              "page": 1
+            }
+          },
+          "responses": [
+            {
+              "status": 402,
+              "paymentRequired": "payment-required.json",
+              "bodyFixture": "payment-required-body.json"
+            },
+            {
+              "status": 200,
+              "body": {
+                "ok": true
+              },
+              "paymentResponse": "payment-response.json"
+            }
+          ],
+          "expect": {
+            "requests": 2,
+            "signatures": 1,
+            "payment": "new",
+            "result": {
+              "status": 200,
+              "body": {
+                "ok": true
+              },
+              "payment": "payment-response.json"
+            },
+            "openAttempts": 0,
+            "spentAfter": "0.02"
+          }
+        }
+      ]
+    },
+    {
+      "name": "a repeated call that is still in progress signs nothing new",
+      "config": {},
+      "steps": [
+        {
+          "call": {
+            "resource": "report",
+            "input": {
+              "topic": "x",
+              "page": 1
+            }
+          },
+          "responses": [
+            {
+              "status": 402,
+              "paymentRequired": "payment-required.json",
+              "bodyFixture": "payment-required-body.json"
+            },
+            {
+              "networkError": true
+            }
+          ],
+          "expect": {
+            "requests": 2,
+            "signatures": 1,
+            "payment": "new",
+            "error": {
+              "code": "GATEWAY_UNREACHABLE",
+              "attemptId": true,
+              "messageContains": [
+                "a payment may have been sent",
+                "repeat the call"
+              ]
+            },
+            "openAttempts": 1,
+            "spentAfter": "0.01"
+          }
+        },
+        {
+          "after": 600,
+          "call": {
+            "resource": "report",
+            "input": {
+              "topic": "x",
+              "page": 1
+            }
+          },
+          "responses": [
+            {
+              "status": 409,
+              "headers": {
+                "retry-after": "1"
+              },
+              "body": {
+                "status": "error",
+                "code": "PAYMENT_REPLAYED"
+              }
+            }
+          ],
+          "expect": {
+            "requests": 1,
+            "signatures": 1,
+            "payment": "same",
+            "error": {
+              "code": "PAYMENT_UNRESOLVED",
+              "attemptId": true,
+              "messageContains": [
+                "not confirmed yet"
+              ],
+              "messageExcludes": [
+                "new payment"
+              ]
+            },
+            "openAttempts": 1,
+            "spentAfter": "0.01"
+          }
+        },
+        {
+          "call": {
+            "resource": "report",
+            "input": {
+              "topic": "x",
+              "page": 1
+            }
+          },
+          "responses": [
+            {
+              "status": 200,
+              "body": {
+                "ok": true
+              },
+              "paymentResponse": "payment-response.json",
+              "headers": {
+                "Idempotent-Replayed": "true"
+              }
+            }
+          ],
+          "expect": {
+            "requests": 1,
+            "signatures": 1,
+            "payment": "same",
+            "result": {
+              "status": 200,
+              "body": {
+                "ok": true
+              },
+              "payment": "payment-response.json"
+            },
+            "openAttempts": 0,
+            "spentAfter": "0.01"
+          }
+        }
+      ]
+    },
+    {
+      "name": "a refused repeat before the payment expires signs nothing new",
+      "config": {},
+      "steps": [
+        {
+          "call": {
+            "resource": "report",
+            "input": {
+              "topic": "x",
+              "page": 1
+            }
+          },
+          "responses": [
+            {
+              "status": 402,
+              "paymentRequired": "payment-required.json",
+              "bodyFixture": "payment-required-body.json"
+            },
+            {
+              "networkError": true
+            }
+          ],
+          "expect": {
+            "requests": 2,
+            "signatures": 1,
+            "payment": "new",
+            "error": {
+              "code": "GATEWAY_UNREACHABLE",
+              "attemptId": true,
+              "messageContains": [
+                "a payment may have been sent",
+                "repeat the call"
+              ]
+            },
+            "openAttempts": 1,
+            "spentAfter": "0.01"
+          }
+        },
+        {
+          "after": 119,
+          "call": {
+            "resource": "report",
+            "input": {
+              "topic": "x",
+              "page": 1
+            }
+          },
+          "responses": [
+            {
+              "status": 402,
+              "paymentRequired": "payment-required-rejected.json",
+              "bodyFixture": "payment-rejected-body.json"
+            }
+          ],
+          "expect": {
+            "requests": 1,
+            "signatures": 1,
+            "payment": "same",
+            "error": {
+              "code": "PAYMENT_UNRESOLVED",
+              "attemptId": true,
+              "messageContains": [
+                "not confirmed yet"
+              ],
+              "messageExcludes": [
+                "new payment"
+              ]
+            },
+            "openAttempts": 1,
+            "spentAfter": "0.01"
+          }
+        }
+      ]
+    },
+    {
+      "name": "a lost reply to a repeat keeps the payment",
+      "config": {},
+      "steps": [
+        {
+          "call": {
+            "resource": "report",
+            "input": {
+              "topic": "x",
+              "page": 1
+            }
+          },
+          "responses": [
+            {
+              "status": 402,
+              "paymentRequired": "payment-required.json",
+              "bodyFixture": "payment-required-body.json"
+            },
+            {
+              "networkError": true
+            }
+          ],
+          "expect": {
+            "requests": 2,
+            "signatures": 1,
+            "payment": "new",
+            "error": {
+              "code": "GATEWAY_UNREACHABLE",
+              "attemptId": true,
+              "messageContains": [
+                "a payment may have been sent",
+                "repeat the call"
+              ]
+            },
+            "openAttempts": 1,
+            "spentAfter": "0.01"
+          }
+        },
+        {
+          "after": 600,
+          "call": {
+            "resource": "report",
+            "input": {
+              "topic": "x",
+              "page": 1
+            }
+          },
+          "responses": [
+            {
+              "networkError": true
+            }
+          ],
+          "expect": {
+            "requests": 1,
+            "signatures": 1,
+            "payment": "same",
+            "error": {
+              "code": "GATEWAY_UNREACHABLE",
+              "attemptId": true,
+              "messageContains": [
+                "a payment may have been sent"
+              ]
+            },
+            "openAttempts": 1,
+            "spentAfter": "0.01"
+          }
+        }
+      ]
+    },
+    {
+      "name": "an unconfirmed settlement on a repeat keeps the payment",
+      "config": {},
+      "steps": [
+        {
+          "call": {
+            "resource": "report",
+            "input": {
+              "topic": "x",
+              "page": 1
+            }
+          },
+          "responses": [
+            {
+              "status": 402,
+              "paymentRequired": "payment-required.json",
+              "bodyFixture": "payment-required-body.json"
+            },
+            {
+              "networkError": true
+            }
+          ],
+          "expect": {
+            "requests": 2,
+            "signatures": 1,
+            "payment": "new",
+            "error": {
+              "code": "GATEWAY_UNREACHABLE",
+              "attemptId": true,
+              "messageContains": [
+                "a payment may have been sent",
+                "repeat the call"
+              ]
+            },
+            "openAttempts": 1,
+            "spentAfter": "0.01"
+          }
+        },
+        {
+          "call": {
+            "resource": "report",
+            "input": {
+              "topic": "x",
+              "page": 1
+            }
+          },
+          "responses": [
+            {
+              "status": 200,
+              "body": {
+                "ok": true
+              },
+              "paymentResponse": "payment-response-pending.json"
+            }
+          ],
+          "expect": {
+            "requests": 1,
+            "signatures": 1,
+            "payment": "same",
+            "error": {
+              "code": "PAYMENT_UNRESOLVED",
+              "attemptId": true,
+              "messageContains": [
+                "not confirmed yet"
+              ],
+              "messageExcludes": [
+                "new payment"
+              ]
+            },
+            "openAttempts": 1,
+            "spentAfter": "0.01"
+          }
+        }
+      ]
+    },
+    {
+      "name": "without an RPC endpoint an expired payment is reported once and let go",
+      "config": {},
+      "steps": [
+        {
+          "call": {
+            "resource": "report",
+            "input": {
+              "topic": "x",
+              "page": 1
+            }
+          },
+          "responses": [
+            {
+              "status": 402,
+              "paymentRequired": "payment-required.json",
+              "bodyFixture": "payment-required-body.json"
+            },
+            {
+              "networkError": true
+            }
+          ],
+          "expect": {
+            "requests": 2,
+            "signatures": 1,
+            "payment": "new",
+            "error": {
+              "code": "GATEWAY_UNREACHABLE",
+              "attemptId": true,
+              "messageContains": [
+                "a payment may have been sent",
+                "repeat the call"
+              ]
+            },
+            "openAttempts": 1,
+            "spentAfter": "0.01"
+          }
+        },
+        {
+          "after": 120,
+          "call": {
+            "resource": "report",
+            "input": {
+              "topic": "x",
+              "page": 1
+            }
+          },
+          "responses": [
+            {
+              "status": 402,
+              "paymentRequired": "payment-required-rejected.json",
+              "bodyFixture": "payment-rejected-body.json"
+            }
+          ],
+          "expect": {
+            "requests": 1,
+            "signatures": 1,
+            "payment": "same",
+            "error": {
+              "code": "PAYMENT_UNRESOLVED",
+              "attemptId": false,
+              "messageContains": [
+                "may have been charged",
+                "a new call makes a new payment"
+              ]
+            },
+            "openAttempts": 0,
+            "spentAfter": "0.01"
+          }
+        },
+        {
+          "call": {
+            "resource": "report",
+            "input": {
+              "topic": "x",
+              "page": 1
+            }
+          },
+          "responses": [
+            {
+              "status": 402,
+              "paymentRequired": "payment-required.json",
+              "bodyFixture": "payment-required-body.json"
+            },
+            {
+              "status": 200,
+              "body": {
+                "ok": true
+              },
+              "paymentResponse": "payment-response.json"
+            }
+          ],
+          "expect": {
+            "requests": 2,
+            "signatures": 1,
+            "payment": "new",
+            "result": {
+              "status": 200,
+              "body": {
+                "ok": true
+              },
+              "payment": "payment-response.json"
+            },
+            "openAttempts": 0,
+            "spentAfter": "0.02"
+          }
+        }
+      ]
+    },
+    {
+      "name": "a rate limit on a repeat says nothing about the payment",
+      "config": {},
+      "steps": [
+        {
+          "call": {
+            "resource": "report",
+            "input": {
+              "topic": "x",
+              "page": 1
+            }
+          },
+          "responses": [
+            {
+              "status": 402,
+              "paymentRequired": "payment-required.json",
+              "bodyFixture": "payment-required-body.json"
+            },
+            {
+              "networkError": true
+            }
+          ],
+          "expect": {
+            "requests": 2,
+            "signatures": 1,
+            "payment": "new",
+            "error": {
+              "code": "GATEWAY_UNREACHABLE",
+              "attemptId": true,
+              "messageContains": [
+                "a payment may have been sent",
+                "repeat the call"
+              ]
+            },
+            "openAttempts": 1,
+            "spentAfter": "0.01"
+          }
+        },
+        {
+          "after": 120,
+          "call": {
+            "resource": "report",
+            "input": {
+              "topic": "x",
+              "page": 1
+            }
+          },
+          "responses": [
+            {
+              "status": 429,
+              "body": {}
+            }
+          ],
+          "expect": {
+            "requests": 1,
+            "signatures": 1,
+            "payment": "same",
+            "error": {
+              "code": "PAYMENT_UNRESOLVED",
+              "attemptId": true,
+              "messageContains": [
+                "not confirmed yet"
+              ],
+              "messageExcludes": [
+                "new payment"
+              ]
+            },
+            "openAttempts": 1,
+            "spentAfter": "0.01"
+          }
+        }
+      ]
+    },
+    {
+      "name": "a repeat that settles without a result is reported once and not kept",
+      "config": {},
+      "steps": [
+        {
+          "call": {
+            "resource": "report",
+            "input": {
+              "topic": "x",
+              "page": 1
+            }
+          },
+          "responses": [
+            {
+              "status": 402,
+              "paymentRequired": "payment-required.json",
+              "bodyFixture": "payment-required-body.json"
+            },
+            {
+              "networkError": true
+            }
+          ],
+          "expect": {
+            "requests": 2,
+            "signatures": 1,
+            "payment": "new",
+            "error": {
+              "code": "GATEWAY_UNREACHABLE",
+              "attemptId": true,
+              "messageContains": [
+                "a payment may have been sent",
+                "repeat the call"
+              ]
+            },
+            "openAttempts": 1,
+            "spentAfter": "0.01"
+          }
+        },
+        {
+          "call": {
+            "resource": "report",
+            "input": {
+              "topic": "x",
+              "page": 1
+            }
+          },
+          "responses": [
+            {
+              "status": 502,
+              "body": {
+                "status": "error",
+                "code": "BACKEND_ERROR",
+                "message": "Backend returned an error"
+              },
+              "paymentResponse": "payment-response.json"
+            }
+          ],
+          "expect": {
+            "requests": 1,
+            "signatures": 1,
+            "payment": "same",
+            "error": {
+              "code": "PAYMENT_UNRESOLVED",
+              "attemptId": false,
+              "messageContains": [
+                "was settled",
+                "a new call makes a new payment"
+              ]
+            },
+            "openAttempts": 0,
+            "spentAfter": "0.01"
+          }
+        }
+      ]
+    },
+    {
+      "name": "a payment proven unused returns its amount and is replaced",
+      "config": {
+        "rpcUrls": {
+          "eip155:84532": "https://rpc.example.com"
+        }
+      },
+      "steps": [
+        {
+          "call": {
+            "resource": "report",
+            "input": {
+              "topic": "x",
+              "page": 1
+            }
+          },
+          "responses": [
+            {
+              "status": 402,
+              "paymentRequired": "payment-required.json",
+              "bodyFixture": "payment-required-body.json"
+            },
+            {
+              "networkError": true
+            }
+          ],
+          "expect": {
+            "requests": 2,
+            "signatures": 1,
+            "payment": "new",
+            "error": {
+              "code": "GATEWAY_UNREACHABLE",
+              "attemptId": true,
+              "messageContains": [
+                "a payment may have been sent",
+                "repeat the call"
+              ]
+            },
+            "openAttempts": 1,
+            "spentAfter": "0.01"
+          }
+        },
+        {
+          "after": 600,
+          "call": {
+            "resource": "report",
+            "input": {
+              "topic": "x",
+              "page": 1
+            }
+          },
+          "rpc": {
+            "finalizedAfter": 120,
+            "used": false
+          },
+          "responses": [
+            {
+              "status": 402,
+              "paymentRequired": "payment-required.json",
+              "bodyFixture": "payment-required-body.json"
+            },
+            {
+              "status": 200,
+              "body": {
+                "ok": true
+              },
+              "paymentResponse": "payment-response.json"
+            }
+          ],
+          "expect": {
+            "requests": 2,
+            "signatures": 1,
+            "payment": "new",
+            "result": {
+              "status": 200,
+              "body": {
+                "ok": true
+              },
+              "payment": "payment-response.json"
+            },
+            "openAttempts": 0,
+            "spentAfter": "0.01"
+          }
+        }
+      ]
+    },
+    {
+      "name": "an unused payment that expired after the finalized block is not replaced",
+      "config": {
+        "rpcUrls": {
+          "eip155:84532": "https://rpc.example.com"
+        }
+      },
+      "steps": [
+        {
+          "call": {
+            "resource": "report",
+            "input": {
+              "topic": "x",
+              "page": 1
+            }
+          },
+          "responses": [
+            {
+              "status": 402,
+              "paymentRequired": "payment-required.json",
+              "bodyFixture": "payment-required-body.json"
+            },
+            {
+              "networkError": true
+            }
+          ],
+          "expect": {
+            "requests": 2,
+            "signatures": 1,
+            "payment": "new",
+            "error": {
+              "code": "GATEWAY_UNREACHABLE",
+              "attemptId": true,
+              "messageContains": [
+                "a payment may have been sent",
+                "repeat the call"
+              ]
+            },
+            "openAttempts": 1,
+            "spentAfter": "0.01"
+          }
+        },
+        {
+          "after": 600,
+          "call": {
+            "resource": "report",
+            "input": {
+              "topic": "x",
+              "page": 1
+            }
+          },
+          "rpc": {
+            "finalizedAfter": 119,
+            "used": false
+          },
+          "responses": [
+            {
+              "status": 402,
+              "paymentRequired": "payment-required-rejected.json",
+              "bodyFixture": "payment-rejected-body.json"
+            }
+          ],
+          "expect": {
+            "requests": 1,
+            "signatures": 1,
+            "payment": "same",
+            "error": {
+              "code": "PAYMENT_UNRESOLVED",
+              "attemptId": true,
+              "messageContains": [
+                "not confirmed yet"
+              ],
+              "messageExcludes": [
+                "new payment"
+              ]
+            },
+            "openAttempts": 1,
+            "spentAfter": "0.01"
+          }
+        }
+      ]
+    },
+    {
+      "name": "a payment used on chain can still deliver its stored result",
+      "config": {
+        "rpcUrls": {
+          "eip155:84532": "https://rpc.example.com"
+        }
+      },
+      "steps": [
+        {
+          "call": {
+            "resource": "report",
+            "input": {
+              "topic": "x",
+              "page": 1
+            }
+          },
+          "responses": [
+            {
+              "status": 402,
+              "paymentRequired": "payment-required.json",
+              "bodyFixture": "payment-required-body.json"
+            },
+            {
+              "networkError": true
+            }
+          ],
+          "expect": {
+            "requests": 2,
+            "signatures": 1,
+            "payment": "new",
+            "error": {
+              "code": "GATEWAY_UNREACHABLE",
+              "attemptId": true,
+              "messageContains": [
+                "a payment may have been sent",
+                "repeat the call"
+              ]
+            },
+            "openAttempts": 1,
+            "spentAfter": "0.01"
+          }
+        },
+        {
+          "after": 600,
+          "call": {
+            "resource": "report",
+            "input": {
+              "topic": "x",
+              "page": 1
+            }
+          },
+          "rpc": {
+            "finalizedAfter": 300,
+            "used": true
+          },
+          "responses": [
+            {
+              "status": 200,
+              "body": {
+                "ok": true
+              },
+              "paymentResponse": "payment-response.json",
+              "headers": {
+                "Idempotent-Replayed": "true"
+              }
+            }
+          ],
+          "expect": {
+            "requests": 1,
+            "signatures": 1,
+            "payment": "same",
+            "result": {
+              "status": 200,
+              "body": {
+                "ok": true
+              },
+              "payment": "payment-response.json"
+            },
+            "openAttempts": 0,
+            "spentAfter": "0.01"
+          }
+        }
+      ]
+    },
+    {
+      "name": "a payment used on chain without a stored result is reported once",
+      "config": {
+        "rpcUrls": {
+          "eip155:84532": "https://rpc.example.com"
+        }
+      },
+      "steps": [
+        {
+          "call": {
+            "resource": "report",
+            "input": {
+              "topic": "x",
+              "page": 1
+            }
+          },
+          "responses": [
+            {
+              "status": 402,
+              "paymentRequired": "payment-required.json",
+              "bodyFixture": "payment-required-body.json"
+            },
+            {
+              "networkError": true
+            }
+          ],
+          "expect": {
+            "requests": 2,
+            "signatures": 1,
+            "payment": "new",
+            "error": {
+              "code": "GATEWAY_UNREACHABLE",
+              "attemptId": true,
+              "messageContains": [
+                "a payment may have been sent",
+                "repeat the call"
+              ]
+            },
+            "openAttempts": 1,
+            "spentAfter": "0.01"
+          }
+        },
+        {
+          "call": {
+            "resource": "report",
+            "input": {
+              "topic": "x",
+              "page": 1
+            }
+          },
+          "rpc": {
+            "finalizedAfter": -60,
+            "used": true
+          },
+          "responses": [
+            {
+              "status": 402,
+              "paymentRequired": "payment-required-rejected.json",
+              "bodyFixture": "payment-rejected-body.json"
+            }
+          ],
+          "expect": {
+            "requests": 1,
+            "signatures": 1,
+            "payment": "same",
+            "error": {
+              "code": "PAYMENT_UNRESOLVED",
+              "attemptId": false,
+              "messageContains": [
+                "was settled",
+                "a new call makes a new payment"
+              ]
+            },
+            "openAttempts": 0,
+            "spentAfter": "0.01"
+          }
+        },
+        {
+          "call": {
+            "resource": "report",
+            "input": {
+              "topic": "x",
+              "page": 1
+            }
+          },
+          "responses": [
+            {
+              "status": 402,
+              "paymentRequired": "payment-required.json",
+              "bodyFixture": "payment-required-body.json"
+            },
+            {
+              "status": 200,
+              "body": {
+                "ok": true
+              },
+              "paymentResponse": "payment-response.json"
+            }
+          ],
+          "expect": {
+            "requests": 2,
+            "signatures": 1,
+            "payment": "new",
+            "result": {
+              "status": 200,
+              "body": {
+                "ok": true
+              },
+              "payment": "payment-response.json"
+            },
+            "openAttempts": 0,
+            "spentAfter": "0.02"
+          }
+        }
+      ]
+    },
+    {
+      "name": "a payment used on chain is kept while the gateway is failing",
+      "config": {
+        "rpcUrls": {
+          "eip155:84532": "https://rpc.example.com"
+        }
+      },
+      "steps": [
+        {
+          "call": {
+            "resource": "report",
+            "input": {
+              "topic": "x",
+              "page": 1
+            }
+          },
+          "responses": [
+            {
+              "status": 402,
+              "paymentRequired": "payment-required.json",
+              "bodyFixture": "payment-required-body.json"
+            },
+            {
+              "networkError": true
+            }
+          ],
+          "expect": {
+            "requests": 2,
+            "signatures": 1,
+            "payment": "new",
+            "error": {
+              "code": "GATEWAY_UNREACHABLE",
+              "attemptId": true,
+              "messageContains": [
+                "a payment may have been sent",
+                "repeat the call"
+              ]
+            },
+            "openAttempts": 1,
+            "spentAfter": "0.01"
+          }
+        },
+        {
+          "call": {
+            "resource": "report",
+            "input": {
+              "topic": "x",
+              "page": 1
+            }
+          },
+          "rpc": {
+            "finalizedAfter": -60,
+            "used": true
+          },
+          "responses": [
+            {
+              "status": 503,
+              "body": {}
+            }
+          ],
+          "expect": {
+            "requests": 1,
+            "signatures": 1,
+            "payment": "same",
+            "error": {
+              "code": "PAYMENT_UNRESOLVED",
+              "attemptId": true,
+              "messageContains": [
+                "not confirmed yet"
+              ],
+              "messageExcludes": [
+                "new payment"
+              ]
+            },
+            "openAttempts": 1,
+            "spentAfter": "0.01"
+          }
+        }
+      ]
+    },
+    {
+      "name": "an RPC endpoint that does not answer keeps the payment",
+      "config": {
+        "rpcUrls": {
+          "eip155:84532": "https://rpc.example.com"
+        }
+      },
+      "steps": [
+        {
+          "call": {
+            "resource": "report",
+            "input": {
+              "topic": "x",
+              "page": 1
+            }
+          },
+          "responses": [
+            {
+              "status": 402,
+              "paymentRequired": "payment-required.json",
+              "bodyFixture": "payment-required-body.json"
+            },
+            {
+              "networkError": true
+            }
+          ],
+          "expect": {
+            "requests": 2,
+            "signatures": 1,
+            "payment": "new",
+            "error": {
+              "code": "GATEWAY_UNREACHABLE",
+              "attemptId": true,
+              "messageContains": [
+                "a payment may have been sent",
+                "repeat the call"
+              ]
+            },
+            "openAttempts": 1,
+            "spentAfter": "0.01"
+          }
+        },
+        {
+          "after": 600,
+          "call": {
+            "resource": "report",
+            "input": {
+              "topic": "x",
+              "page": 1
+            }
+          },
+          "rpc": {
+            "networkError": true
+          },
+          "responses": [
+            {
+              "status": 402,
+              "paymentRequired": "payment-required-rejected.json",
+              "bodyFixture": "payment-rejected-body.json"
+            }
+          ],
+          "expect": {
+            "requests": 1,
+            "signatures": 1,
+            "payment": "same",
+            "error": {
+              "code": "PAYMENT_UNRESOLVED",
+              "attemptId": true,
+              "messageContains": [
+                "not confirmed yet"
+              ],
+              "messageExcludes": [
+                "new payment"
+              ]
+            },
+            "openAttempts": 1,
+            "spentAfter": "0.01"
+          }
+        }
+      ]
+    },
+    {
+      "name": "an RPC endpoint of another chain is not believed",
+      "config": {
+        "rpcUrls": {
+          "eip155:84532": "https://rpc.example.com"
+        }
+      },
+      "steps": [
+        {
+          "call": {
+            "resource": "report",
+            "input": {
+              "topic": "x",
+              "page": 1
+            }
+          },
+          "responses": [
+            {
+              "status": 402,
+              "paymentRequired": "payment-required.json",
+              "bodyFixture": "payment-required-body.json"
+            },
+            {
+              "networkError": true
+            }
+          ],
+          "expect": {
+            "requests": 2,
+            "signatures": 1,
+            "payment": "new",
+            "error": {
+              "code": "GATEWAY_UNREACHABLE",
+              "attemptId": true,
+              "messageContains": [
+                "a payment may have been sent",
+                "repeat the call"
+              ]
+            },
+            "openAttempts": 1,
+            "spentAfter": "0.01"
+          }
+        },
+        {
+          "after": 600,
+          "call": {
+            "resource": "report",
+            "input": {
+              "topic": "x",
+              "page": 1
+            }
+          },
+          "rpc": {
+            "chainId": 1,
+            "finalizedAfter": 300,
+            "used": false
+          },
+          "responses": [
+            {
+              "status": 402,
+              "paymentRequired": "payment-required-rejected.json",
+              "bodyFixture": "payment-rejected-body.json"
+            }
+          ],
+          "expect": {
+            "requests": 1,
+            "signatures": 1,
+            "payment": "same",
+            "error": {
+              "code": "PAYMENT_UNRESOLVED",
+              "attemptId": true,
+              "messageContains": [
+                "not confirmed yet"
+              ],
+              "messageExcludes": [
+                "new payment"
+              ]
+            },
+            "openAttempts": 1,
+            "spentAfter": "0.01"
+          }
+        }
+      ]
     }
   ]
 }

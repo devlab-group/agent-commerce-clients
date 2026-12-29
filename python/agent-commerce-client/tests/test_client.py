@@ -6,9 +6,12 @@ import copy
 import json
 import logging
 import pickle
+import re
+import runpy
 import sys
 import threading
 import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import httpx
@@ -666,7 +669,11 @@ def test_an_odd_failure_after_signing_says_a_payment_may_have_been_sent(failure)
             raise RuntimeError("secret-token-123")
         return httpx.Response(402, content=b"x" * (2 << 20))
 
-    assert str(error_of(handler)) == "PAYMENT_FAILED: Payment could not be completed; a payment may have been sent"
+    error = error_of(handler)
+    assert str(error) == (
+        "PAYMENT_FAILED: Payment could not be completed; a payment may have been sent, repeat the call to check"
+    )
+    assert error.attempt_id is not None
 
 
 def test_a_settled_payment_is_reported_without_echoing_text_that_is_not_a_hash():
@@ -696,7 +703,7 @@ def test_a_trickled_reply_cannot_outlast_the_request_timeout(monkeypatch):
         return httpx.Response(402, headers={"PAYMENT-REQUIRED": b64(fixture("payment-required.json"))})
 
     assert str(error_of(lambda r: httpx.Response(200, content=trickle()))) == unreachable
-    assert str(error_of(paid)) == f"{unreachable}; a payment may have been sent"
+    assert str(error_of(paid)) == f"{unreachable}; a payment may have been sent, repeat the call to check"
     with pytest.raises(AgentCommerceError) as raised:
         make(lambda r: httpx.Response(200, content=trickle())).list_tools()
     assert str(raised.value) == unreachable
@@ -718,7 +725,7 @@ def test_input_that_is_not_json_data_is_refused_before_any_request(value):
     requests = []
     with pytest.raises(AgentCommerceError) as raised:
         make(paying_gateway(requests)).invoke("report", {"topic": value})
-    assert str(raised.value) == "BACKEND_ERROR: Input is not valid JSON data; nothing was sent"
+    assert str(raised.value) == "INPUT_INVALID: Input is not valid JSON data; nothing was sent"
     assert raised.value.status is None
     assert requests == []
 
@@ -854,3 +861,343 @@ def test_error_messages_start_with_the_code_exactly_once():
     assert (
         AgentCommerceError("BACKEND_ERROR", "LIMIT_EXCEEDED: nested").message == "BACKEND_ERROR: LIMIT_EXCEEDED: nested"
     )
+
+
+# Payment attempts
+
+RPC = "https://rpc.example.com/v2/secret-api-key"
+RPCS = {"rpc_urls": {"eip155:84532": RPC}}
+UNUSED, USED = "0x" + "0" * 64, "0x" + "0" * 63 + "1"
+
+
+class Shop:
+    """Mock the RPC endpoint and a gateway that drops replies to signed requests while `lost` is true"""
+
+    def __init__(self, lost=True):
+        self.lost = lost
+        self.payments = []
+        self.requests = 0
+        self.finalized_at = 0
+        self.answers = {"eth_chainId": "0x14a34", "eth_call": UNUSED}
+
+    def __call__(self, request):
+        if request.url.host == "rpc.example.com":
+            assert "payment-signature" not in request.headers
+            method = json.loads(request.content)["method"]
+            answers = {"eth_getBlockByNumber": {"timestamp": hex(self.finalized_at)}, **self.answers}
+            return httpx.Response(200, json={"jsonrpc": "2.0", "id": 1, "result": answers[method]})
+        self.requests += 1
+        if "payment-signature" in request.headers:
+            self.payments.append(request.headers["payment-signature"])
+            if self.lost:
+                raise httpx.ReadError("connection reset", request=request)
+        return paying_gateway()(request)
+
+
+def lose_a_reply(shop, **overrides):
+    """Lose the first payment reply and return the client, attempt store and error for the retry"""
+    attempts = overrides.setdefault("attempt_store", {})
+    client = make(shop, **overrides)
+    with pytest.raises(AgentCommerceError) as raised:
+        client.invoke("report", {"topic": "private topic"})
+    shop.lost = False
+    return client, attempts, raised.value
+
+
+class BrokenStore(dict):
+    """Raise an error on the selected dictionary operations"""
+
+    def __init__(self, *broken):
+        super().__init__()
+        self.broken = broken
+
+    def __setitem__(self, key, value):
+        super().__setitem__(key, value)
+        if "set" in self.broken:
+            raise OSError("disk full: /secret/path")
+
+    def values(self):
+        if "values" in self.broken:
+            raise OSError("disk full: /secret/path")
+        return super().values()
+
+    def pop(self, *args):
+        if "pop" in self.broken:
+            raise OSError("disk full: /secret/path")
+        return super().pop(*args)
+
+
+@pytest.mark.parametrize("store", [[], object(), "attempts"])
+def test_attempt_store_must_be_a_mutable_mapping(store):
+    with pytest.raises(TypeError):
+        make(attempt_store=store)
+
+
+def test_an_empty_attempt_store_is_used_and_not_replaced():
+    shop, attempts = Shop(), {}
+    lose_a_reply(shop, attempt_store=attempts)
+    assert len(attempts) == 1
+
+
+@pytest.mark.parametrize("url", ["https://", "ws://secret-api-key", "https://rpc.example.com/ secret-api-key", None, 1])
+def test_an_unusable_rpc_url_is_refused_without_echoing_it(url):
+    with pytest.raises(ValueError) as raised:
+        make(rpc_urls={"eip155:84532": url})
+    assert "secret-api-key" not in str(raised.value)
+
+
+def test_rpc_urls_must_be_a_mapping():
+    with pytest.raises(TypeError):
+        make(rpc_urls=[RPC])
+
+
+def test_the_attempt_is_saved_before_the_payment_is_sent():
+    attempts, seen = {}, []
+
+    def handler(request):
+        if "payment-signature" in request.headers:
+            seen.extend(copy.deepcopy(list(attempts.values())))
+        return paying_gateway()(request)
+
+    make(handler, attempt_store=attempts).invoke("report", {"topic": "private topic"})
+    [attempt] = seen
+    payload = json.loads(base64.b64decode(attempt.payment))
+    authorization = payload["payload"]["authorization"]
+    offer = fixture("payment-required.json")["accepts"][0]
+    assert attempt.id == authorization["nonce"]
+    assert attempt.expires_at == int(authorization["validBefore"])
+    assert attempt.payer == Account.from_key(KEY).address
+    assert (attempt.resource, attempt.network, attempt.asset) == ("report", offer["network"], offer["asset"])
+    assert (attempt.amount, attempt.day) == (int(offer["amount"]), DAY)
+    assert "private topic" not in repr(attempt)
+    assert attempt.payment not in repr(attempt)
+    assert attempts == {}
+
+
+def test_a_restarted_client_resends_the_saved_payment():
+    shop = Shop()
+    _, attempts, _ = lose_a_reply(shop)
+    saved = pickle.loads(pickle.dumps(attempts))
+    result = make(shop, attempt_store=saved).invoke("report", {"topic": "private topic"})
+    assert result.body == {"ok": True}
+    assert len(shop.payments) == 2 and shop.payments[0] == shop.payments[1]
+    assert saved == {}
+
+
+def test_the_documented_file_store_survives_a_restart_and_is_private_to_its_owner(tmp_path):
+    readme = (Path(__file__).parents[1] / "README.md").read_text(encoding="utf-8")
+    [example] = [block for block in re.findall(r"```python\n(.*?)```", readme, re.DOTALL) if "FileAttempts" in block]
+    (tmp_path / "example.py").write_text(example)
+    store = runpy.run_path(str(tmp_path / "example.py"))["FileAttempts"]
+    path, shop = tmp_path / "attempts.json", Shop()
+
+    lose_a_reply(shop, attempt_store=store(str(path)))
+    assert path.stat().st_mode & 0o077 == 0
+    assert "private topic" not in path.read_text()
+    make(shop, attempt_store=store(str(path))).invoke("report", {"topic": "private topic"})
+    assert len(shop.payments) == 2 and shop.payments[0] == shop.payments[1]
+    assert path.read_text() == "{}"
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        {"signer": Account.from_key("0x" + "11" * 32)},
+        {"gateway_url": "https://other.example.com"},
+        {"gateway_url": "https://merchant.example.com/shop"},
+    ],
+    ids=["payer", "gateway", "gateway path"],
+)
+def test_a_payment_is_never_resent_for_another_payer_or_gateway(other):
+    shop = Shop()
+    _, attempts, _ = lose_a_reply(shop)
+    make(shop, attempt_store=attempts, **other).invoke("report", {"topic": "private topic"})
+    assert len(set(shop.payments)) == 2
+    assert len(attempts) == 1
+
+
+def test_a_payment_is_never_resent_for_another_resource():
+    shop = Shop()
+    client, attempts, _ = lose_a_reply(shop)
+    client.invoke("other", {"topic": "private topic"})
+    assert len(set(shop.payments)) == 2
+    assert len(attempts) == 1
+
+
+@pytest.mark.parametrize("broken, spent", [(["set"], 0), (["set", "pop"], 10_000)])
+def test_nothing_is_sent_when_the_attempt_cannot_be_saved(broken, spent):
+    """Keep the reservation if cleanup fails because the store may still hold a usable payment"""
+    shop, spend = Shop(), MemorySpendStore()
+    with pytest.raises(AgentCommerceError) as raised:
+        make(shop, attempt_store=BrokenStore(*broken), spend_store=spend).invoke("report", {})
+    assert str(raised.value) == "PAYMENT_FAILED: Payment attempt could not be saved; nothing was sent"
+    assert raised.value.attempt_id is None
+    assert shop.payments == []
+    assert spend.add(DAY, 0) == spent
+
+
+def test_nothing_is_sent_when_attempts_cannot_be_read():
+    shop = Shop()
+    with pytest.raises(AgentCommerceError) as raised:
+        make(shop, attempt_store=BrokenStore("values")).invoke("report", {})
+    assert str(raised.value) == "PAYMENT_FAILED: Payment attempts could not be read; nothing was sent"
+    assert shop.requests == 0
+
+
+def test_a_paid_result_is_returned_even_if_its_attempt_cannot_be_closed(caplog):
+    attempts = BrokenStore("pop")
+    result = make(Shop(lost=False), attempt_store=attempts).invoke("report", {})
+    assert result.body == {"ok": True}
+    [record] = caplog.records
+    assert record.getMessage() == f"Payment attempt {next(iter(attempts))} could not be closed"
+
+
+async def test_an_identical_call_made_while_the_first_is_in_flight_pays_separately():
+    shop, attempts, spend = Shop(lost=False), {}, MemorySpendStore()
+    paid, release = asyncio.Event(), asyncio.Event()
+
+    async def handler(request):
+        reply = shop(request)
+        # Delay the first payment reply until the second call finishes
+        if len(shop.payments) == 1 and not paid.is_set():
+            paid.set()
+            await release.wait()
+        return reply
+
+    client = make(handler, attempt_store=attempts, spend_store=spend)
+    first = asyncio.create_task(client.ainvoke("report", {}))
+    await paid.wait()
+    await client.ainvoke("report", {})
+    release.set()
+    await first
+    assert len(set(shop.payments)) == 2
+    assert spend.add(DAY, 0) == 20_000
+    assert attempts == {}
+
+
+async def test_a_call_cancelled_after_signing_is_resent_by_the_next_call():
+    signed, headers = asyncio.Event(), []
+
+    async def handler(request):
+        if "payment-signature" in request.headers:
+            headers.append(request.headers["payment-signature"])
+            if len(headers) == 1:
+                signed.set()
+                await asyncio.Event().wait()
+        return paying_gateway()(request)
+
+    client = make(handler)
+    task = asyncio.create_task(client.ainvoke("report", {}))
+    await signed.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    await client.ainvoke("report", {})
+    assert len(headers) == 2 and headers[0] == headers[1]
+
+
+@pytest.mark.parametrize("path", ["sync", "async"])
+@pytest.mark.parametrize(
+    "used, expired_for, status, left, spent",
+    [
+        (UNUSED, 0, "unpaid", 0, 0),
+        (UNUSED, -1, "pending", 1, 10_000),
+        (USED, 0, "paid", 1, 10_000),
+        (USED, -1, "paid", 1, 10_000),
+    ],
+)
+def test_check_attempt_reports_what_the_chain_says(used, expired_for, status, left, spent, path):
+    shop, spend = Shop(), MemorySpendStore()
+    client, attempts, error = lose_a_reply(shop, spend_store=spend, **RPCS)
+    shop.answers["eth_call"] = used
+    shop.finalized_at = attempts[error.attempt_id].expires_at + expired_for
+
+    def check():
+        if path == "sync":
+            return client.check_attempt(error.attempt_id)
+        return asyncio.run(client.acheck_attempt(error.attempt_id))
+
+    assert check() == status
+    assert (len(attempts), spend.add(DAY, 0)) == (left, spent)
+    # Checking a closed attempt again must leave the daily total unchanged
+    assert check() == (None if status == "unpaid" else status)
+    assert spend.add(DAY, 0) == spent
+    assert shop.requests == 2
+
+
+def test_check_attempt_without_an_rpc_endpoint_is_unknown():
+    client, attempts, error = lose_a_reply(Shop())
+    assert client.check_attempt(error.attempt_id) == "unknown"
+    assert client.check_attempt("0x" + "00" * 32) is None
+    assert len(attempts) == 1
+
+
+async def test_simultaneous_checks_return_an_unpaid_amount_once():
+    shop, spend = Shop(), MemorySpendStore()
+    client, attempts, error = await asyncio.to_thread(lose_a_reply, shop, spend_store=spend, **RPCS)
+    shop.finalized_at = attempts[error.attempt_id].expires_at
+    spend.add(DAY, 500_000)
+
+    async def interleaved(request):
+        await asyncio.sleep(0)
+        return shop(request)
+
+    client._transport = httpx.MockTransport(interleaved)
+    await asyncio.gather(*(client.acheck_attempt(error.attempt_id) for _ in range(5)))
+    assert spend.add(DAY, 0) == 500_000
+
+
+def test_an_unpaid_amount_is_returned_to_the_day_it_was_reserved(monkeypatch):
+    shop, spend = Shop(), MemorySpendStore()
+    client, attempts, error = lose_a_reply(shop, spend_store=spend, **RPCS)
+    shop.finalized_at = attempts[error.attempt_id].expires_at
+    monkeypatch.setattr(core, "_today", lambda: "2026-01-02")
+    client.invoke("report", {"topic": "private topic"})
+    assert len(set(shop.payments)) == 2
+    assert (spend.add(DAY, 0), spend.add("2026-01-02", 0)) == (0, 10_000)
+
+
+@pytest.mark.parametrize(
+    "answers",
+    [
+        {"eth_call": "0x"},
+        {"eth_call": None},
+        {"eth_call": "0x" + "0" * 63 + "2"},
+        {"eth_chainId": None},
+        {"eth_chainId": "84532 "},
+        {"eth_getBlockByNumber": None},
+        {"eth_getBlockByNumber": {"timestamp": None}},
+        {"eth_getBlockByNumber": {}},
+    ],
+    ids=str,
+)
+def test_an_odd_rpc_answer_never_frees_the_payment(answers):
+    shop, spend = Shop(), MemorySpendStore()
+    client, attempts, error = lose_a_reply(shop, spend_store=spend, **RPCS)
+    shop.finalized_at = attempts[error.attempt_id].expires_at
+    shop.answers.update(answers)
+    assert client.check_attempt(error.attempt_id) == "unknown"
+    assert (len(attempts), spend.add(DAY, 0)) == (1, 10_000)
+
+
+def test_a_failing_rpc_endpoint_is_never_named():
+    def handler(request):
+        if request.url.host == "rpc.example.com":
+            return httpx.Response(500, text="rate limited")
+        if "payment-signature" in request.headers:
+            return httpx.Response(503)
+        return paying_gateway()(request)
+
+    client = make(handler, **RPCS)
+    with pytest.raises(AgentCommerceError) as first:
+        client.invoke("report", {})
+    with pytest.raises(AgentCommerceError) as second:
+        client.invoke("report", {})
+    assert first.value.attempt_id == second.value.attempt_id is not None
+    assert second.value.code == "PAYMENT_UNRESOLVED"
+    assert "secret-api-key" not in str(second.value) + repr(client)
+
+
+def test_an_error_keeps_its_attempt_id_when_pickled():
+    error = AgentCommerceError("PAYMENT_UNRESOLVED", "not confirmed yet", attempt_id="0xab")
+    assert pickle.loads(pickle.dumps(error)).attempt_id == "0xab"

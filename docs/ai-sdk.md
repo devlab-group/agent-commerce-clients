@@ -53,15 +53,15 @@ network's USDC, except on local Anvil, which allows any asset. Testnets such as 
 extra opt-in; mainnet networks require `allowMainnet: true`. Supported networks are listed on the
 [buyer core page](https://acg.devlab.group/docs/integrations/buyer-core#configuration).
 
-| Option                                  | Meaning                                                                                             |
-| --------------------------------------- | --------------------------------------------------------------------------------------------------- |
-| `gatewayUrl`                            | Gateway base URL                                                                                    |
-| `wallet`                                | viem account; raw private keys are refused                                                          |
-| `networks`                              | Allowed CAIP-2 EVM networks                                                                         |
-| `limits.maxPerCall`, `limits.maxPerDay` | USDC limits per call and per UTC day, as decimal strings                                            |
-| `resources`                             | Optional allowlist of resource ids                                                                  |
-| `approval`                              | Optional: `paid` (default), `always` or `never`                                                     |
-| `allowMainnet`, `spendStore`, `fetch`   | Optional, see the [buyer core](https://acg.devlab.group/docs/integrations/buyer-core#configuration) |
+| Option                                                           | Meaning                                                                                             |
+| ---------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| `gatewayUrl`                                                     | Gateway base URL                                                                                    |
+| `wallet`                                                         | viem account; raw private keys are refused                                                          |
+| `networks`                                                       | Allowed CAIP-2 EVM networks                                                                         |
+| `limits.maxPerCall`, `limits.maxPerDay`                          | USDC limits per call and per UTC day, as decimal strings                                            |
+| `resources`                                                      | Optional allowlist of resource ids                                                                  |
+| `approval`                                                       | Optional: `paid` (default), `always` or `never`                                                     |
+| `allowMainnet`, `spendStore`, `attemptStore`, `rpcUrls`, `fetch` | Optional. See [configuration](https://acg.devlab.group/docs/integrations/buyer-core#configuration)  |
 
 ## Approval
 
@@ -126,8 +126,9 @@ altogether.
 ## Errors
 
 A limit or payment failure throws an `AgentCommerceError`; the AI SDK passes its text to the model as a tool error and
-the generation continues. The codes are `LIMIT_EXCEEDED`, `NETWORK_NOT_ALLOWED`, `PAYMENT_FAILED`, `BACKEND_ERROR` and
-`GATEWAY_UNREACHABLE`; see [Errors](https://acg.devlab.group/docs/integrations/buyer-core#errors).
+generation continues. The client reports `INPUT_INVALID`, `LIMIT_EXCEEDED`, `NETWORK_NOT_ALLOWED`, `PAYMENT_FAILED`,
+`PAYMENT_UNRESOLVED`, `BACKEND_ERROR` or `GATEWAY_UNREACHABLE`. See
+[Errors](https://acg.devlab.group/docs/integrations/buyer-core#errors) for when each code applies.
 
 ## More
 

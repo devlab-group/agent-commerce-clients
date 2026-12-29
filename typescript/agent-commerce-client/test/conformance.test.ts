@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AgentCommerceError, createAgentCommerceClient, memorySpendStore } from '../src/index';
+import type { Attempt } from '../src/index';
 import { GATEWAY, account, fixture, micro, scenarios, scripted, signed, toResponse, utcDay } from './support';
-import type { MockResponse } from './support';
+import type { MockResponse, Recorded } from './support';
 
 const KNOWN_EXPECT_KEYS = new Set([
   'tools',
@@ -16,6 +17,7 @@ const KNOWN_EXPECT_KEYS = new Set([
   'result',
   'spentAfter',
 ]);
+const KNOWN_STEP_KEYS = new Set(['requests', 'signatures', 'payment', 'result', 'error', 'openAttempts', 'spentAfter']);
 
 function options(config: Record<string, unknown>, extra: Record<string, unknown> = {}) {
   const merged: Record<string, unknown> = { ...scenarios.defaults, ...config };
@@ -62,6 +64,7 @@ it('loads a non-trivial suite', () => {
   expect(scenarios.config.length).toBeGreaterThan(0);
   expect(scenarios.discovery.length).toBeGreaterThan(0);
   expect(scenarios.invocations.length).toBeGreaterThan(0);
+  expect(scenarios.attempts.length).toBeGreaterThan(0);
 });
 
 describe('conformance: config', () => {
@@ -158,6 +161,70 @@ describe('conformance: invocations', () => {
         else expect(id).toBeUndefined();
       }
       expect(await store.add(utcDay(), 0n)).toBe(micro(scenario.expect.spentAfter));
+    });
+  }
+});
+
+describe('conformance: attempts', () => {
+  const START = new Date('2026-11-13T12:00:00Z').getTime();
+  const RPC = 'https://rpc.example.com';
+  const paymentOf = (request: Recorded) => JSON.parse(Buffer.from(request.headers.get('payment-signature')!, 'base64').toString());
+
+  for (const scenario of scenarios.attempts) {
+    it(scenario.name, async () => {
+      const store = memorySpendStore();
+      const attempts = new Map<string, Attempt>();
+      let mock = scripted([]);
+      let chain: { finalizedAfter?: number; used?: boolean; chainId?: number; networkError?: boolean } | undefined;
+      let sent: Recorded | undefined;
+
+      const rpc = async (init?: RequestInit) => {
+        if (!chain || chain.networkError) throw new TypeError('fetch failed');
+        const { method, params } = JSON.parse(init!.body as string);
+        const { authorization } = paymentOf(sent!).payload;
+        const state = `0xe94a0102${authorization.from.slice(2).toLowerCase().padStart(64, '0')}${authorization.nonce.slice(2)}`;
+        const answers: Record<string, [unknown[], unknown]> = {
+          eth_chainId: [[], `0x${(chain.chainId ?? 84532).toString(16)}`],
+          eth_getBlockByNumber: [['finalized', false], { timestamp: `0x${(START / 1000 + (chain.finalizedAfter ?? 0)).toString(16)}` }],
+          eth_call: [[{ to: paymentOf(sent!).accepted.asset, data: state }, 'latest'], `0x${(chain.used ? '1' : '0').padStart(64, '0')}`],
+        };
+        const [expected, result] = answers[method]!;
+        expect(params).toEqual(expected);
+        return new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result }));
+      };
+      const fetch = (url: string | URL | Request, init?: RequestInit) => (String(url) === RPC ? rpc(init) : mock.fetch(url, init));
+      const client = createAgentCommerceClient(options(scenario.config, { fetch, spendStore: store, attemptStore: attempts }));
+
+      let elapsed = 0;
+      for (const { after = 0, call, rpc: node, responses, expect: expected } of scenario.steps) {
+        for (const key of Object.keys(expected)) expect(KNOWN_STEP_KEYS.has(key)).toBe(true);
+        elapsed += after;
+        vi.setSystemTime(START + elapsed * 1000);
+        mock = scripted(responses);
+        chain = node;
+
+        const outcome = client.invoke(call.resource, call.input);
+        if (expected.error) {
+          const error = await failure(outcome);
+          expectError(error, expected.error);
+          const { attemptId } = error as AgentCommerceError;
+          if (expected.error.attemptId) expect(attempts.has(attemptId!)).toBe(true);
+          else expect(attemptId).toBeUndefined();
+        } else {
+          expect(await outcome).toEqual({ ...expected.result, payment: fixture(expected.result.payment) });
+        }
+
+        expect(mock.state.overrun).toBe(false);
+        expect(mock.requests).toHaveLength(expected.requests);
+        const payments = signed(mock.requests);
+        expect(payments).toHaveLength(expected.signatures);
+        const header = (request?: Recorded) => request?.headers.get('payment-signature');
+        if (expected.payment === 'same') expect(header(payments[0])).toBe(header(sent));
+        else expect(header(payments[0])).not.toBe(header(sent));
+        sent = payments[0];
+        expect(attempts.size).toBe(expected.openAttempts);
+        expect(await store.add(utcDay(), 0n)).toBe(micro(expected.spentAfter));
+      }
     });
   }
 });

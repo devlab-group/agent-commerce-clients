@@ -3,6 +3,8 @@
 from .client import (
     AgentCommerceClient,
     AgentCommerceError,
+    Attempt,
+    AttemptStatus,
     InvokeResult,
     MemorySpendStore,
     ResourceTool,
@@ -12,6 +14,8 @@ from .client import (
 __all__ = [
     "AgentCommerceClient",
     "AgentCommerceError",
+    "Attempt",
+    "AttemptStatus",
     "InvokeResult",
     "MemorySpendStore",
     "ResourceTool",

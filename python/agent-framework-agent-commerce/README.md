@@ -54,9 +54,9 @@ asyncio.run(main())
 ```
 
 `agent_commerce_tools()` accepts the keyword arguments of `AgentCommerceClient`, including `gateway_url`, `signer`,
-`networks`, `max_per_call`, `max_per_day`, `resources`, `allow_mainnet`, `approval` and `spend_store`. See the
-[core README](../agent-commerce-client/README.md) for configuration details. Await it to discover resources over the
-network.
+`networks`, `max_per_call`, `max_per_day`, `resources`, `allow_mainnet`, `approval`, `spend_store`, `attempt_store` and
+`rpc_urls`. Await `agent_commerce_tools()` to fetch the resource list from the gateway. The
+[core README](../agent-commerce-client/README.md) explains each option.
 
 Each tool is a `FunctionTool` named after the resource id. The package passes the gateway's JSON Schema to `input_model`
 when constructing the tool. Its description includes the resource description and pricing information
@@ -76,8 +76,10 @@ waits for approval. Resource discovery happens when the tools are created.
 An `AgentCommerceError` is returned to the model as text, for example
 `Error: LIMIT_EXCEEDED: Price 0.01 USDC exceeds the per-call limit of 0.005 USDC`. Agent Framework hides the text of a
 raised exception from the model unless `include_detailed_errors` is set, which is why the tool returns the message
-instead of raising. Codes: `LIMIT_EXCEEDED`, `NETWORK_NOT_ALLOWED`, `PAYMENT_FAILED`, `BACKEND_ERROR`,
-`GATEWAY_UNREACHABLE`. Configuration errors raise `ValueError` or `TypeError` from `agent_commerce_tools()`.
+instead of raising an exception. The client reports `INPUT_INVALID`, `LIMIT_EXCEEDED`, `NETWORK_NOT_ALLOWED`,
+`PAYMENT_FAILED`, `PAYMENT_UNRESOLVED`, `BACKEND_ERROR` or `GATEWAY_UNREACHABLE`.
+
+If the configuration is invalid, awaiting `agent_commerce_tools()` raises `ValueError` or `TypeError`.
 
 ## Tests
 

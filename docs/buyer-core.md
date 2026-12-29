@@ -17,19 +17,21 @@ Merchants need no gateway changes to use these clients.
 
 ## Configuration
 
-| Python          | TypeScript          | Required | Meaning                                                                   |
-| --------------- | ------------------- | -------- | ------------------------------------------------------------------------- |
-| `gateway_url`   | `gatewayUrl`        | Yes      | Gateway base URL using `http` or `https` with no query string or fragment |
-| `signer`        | `wallet`            | Yes      | Wallet object (`eth_account` account, viem account). Raw keys are refused |
-| `networks`      | `networks`          | Yes      | Allowed CAIP-2 EVM networks, for example `eip155:84532` (Base Sepolia)    |
-| `max_per_call`  | `limits.maxPerCall` | Yes      | Per-invocation limit in USDC, a decimal string such as `"0.05"`           |
-| `max_per_day`   | `limits.maxPerDay`  | Yes      | Limit per UTC day in USDC                                                 |
-| `resources`     | `resources`         | No       | Allowlist of resource ids; every eligible resource when omitted           |
-| `allow_mainnet` | `allowMainnet`      | No       | Must be `true` before any mainnet network is accepted                     |
-| `approval`      | `approval`          | No       | `paid` (default), `always` or `never`: which tools need human approval    |
-| `spend_store`   | `spendStore`        | No       | Daily spending counter; process memory by default                         |
-| -               | `fetch`             | No       | Fetch implementation; `globalThis.fetch` by default (TypeScript)          |
-| `transport`     | -                   | No       | HTTP transport override for tests (Python); closed after each call        |
+| Python          | TypeScript          | Required | Meaning                                                                                        |
+| --------------- | ------------------- | -------- | ---------------------------------------------------------------------------------------------- |
+| `gateway_url`   | `gatewayUrl`        | Yes      | Gateway base URL using `http` or `https` with no query string or fragment                      |
+| `signer`        | `wallet`            | Yes      | Wallet object (`eth_account` account, viem account). Raw keys are refused                      |
+| `networks`      | `networks`          | Yes      | Allowed CAIP-2 EVM networks, for example `eip155:84532` (Base Sepolia)                         |
+| `max_per_call`  | `limits.maxPerCall` | Yes      | Per-invocation limit in USDC, a decimal string such as `"0.05"`                                |
+| `max_per_day`   | `limits.maxPerDay`  | Yes      | Limit per UTC day in USDC                                                                      |
+| `resources`     | `resources`         | No       | Allowlist of resource ids; every eligible resource when omitted                                |
+| `allow_mainnet` | `allowMainnet`      | No       | Must be `true` before any mainnet network is accepted                                          |
+| `approval`      | `approval`          | No       | `paid` (default), `always` or `never`: which tools need human approval                         |
+| `spend_store`   | `spendStore`        | No       | Daily spending counter; process memory by default                                              |
+| `attempt_store` | `attemptStore`      | No       | Open [payment attempts](#payment-attempts). The default store keeps them in memory             |
+| `rpc_urls`      | `rpcUrls`           | No       | JSON-RPC URL for each network where the client checks payments on chain                        |
+| -               | `fetch`             | No       | Gateway and JSON-RPC requests use `globalThis.fetch` unless you supply `fetch`                 |
+| `transport`     | -                   | No       | HTTP transport override for tests (Python); closed after each call                             |
 
 Limits must be non-negative decimal strings with up to 6 decimal places. `networks` accepts the EVM networks below.
 Payments use each network's USDC, with any asset allowed on local Anvil:
@@ -85,14 +87,14 @@ result directly. A paid resource returns `402` with an x402 challenge. The core 
    transfer method again. Its amount, in USDC base units (6 decimals), must fit both the per-call limit and the
    remaining daily allowance. The hook atomically reserves that amount in the spend store before signing. A rejected
    offer is never signed.
-3. If the challenge requires a payment identifier (x402's `payment-identifier` extension with `required: true`), the
-   core adds a new random `id` to each payment. It leaves out an optional identifier, which only helps clients that
-   retry.
-4. The core sends the signed request once and does not retry it, regardless of the outcome. The default HTTP transport
-   disables retries, and the core doesn't follow redirects. Each invocation can submit at most one payment.
-5. If signing fails, the core sends no payment and releases the reservation for the original UTC day. After signing,
-   the amount counts toward the daily limit even if the gateway rejects the payment. The core can't always tell
-   whether funds moved.
+3. If the challenge includes the x402 `payment-identifier` extension, the core assigns each new payment a random `id`.
+   ACG can use that ID to return a stored response when the buyer resends the payment.
+4. The core saves the signed payment as a [payment attempt](#payment-attempts) before sending it. Each invocation
+   sends at most one signed request. The core doesn't follow redirects, and the default transport never retries.
+5. If signing fails, the core releases the reservation for the original UTC day. If saving fails, the core sends
+   nothing and releases the reservation only after it clears any partial write. Once sent, the amount counts toward
+   the daily limit even if the gateway rejects the payment. The core releases it only if an open attempt expires
+   unused on chain.
 
 The model calling the tool cannot change any limit.
 
@@ -104,22 +106,88 @@ A successful `2xx` response returns `{ status, body, payment }`: the HTTP status
 otherwise it remains text. `payment` carries the network, transaction hash and payer, or is `null` when the response has
 no valid payment header, as with a free call.
 
+## Payment attempts
+
+A lost reply can leave you without a result even if you paid. The core keeps the signed payment so you can repeat
+the call without signing a second payment. Look for `attempt_id` (Python) or `attemptId` (TypeScript) on the error.
+
+On the first signed request, the core closes the attempt if it receives a result, the gateway rejects the payment
+with `402`, or `PAYMENT-RESPONSE` confirms settlement. A lost reply, uncertain settlement or backend error without
+settlement confirmation leaves it open.
+
+To recover a result, call `invoke` again with the same wallet, gateway, resource and input. The order of JSON object
+keys doesn't matter. If the network has an RPC endpoint, the core checks the open attempt first. If it expired unused,
+the core releases the reservation for the original UTC day and starts a fresh call. That call may incur a new charge.
+
+Otherwise the core resends the saved `PAYMENT-SIGNATURE` without reserving more money. This can complete a purchase
+that never reached the gateway. The token contract accepts the same nonce only once. To retrieve a previous result,
+the resource must have
+[`idempotency.redelivery`](https://github.com/devlab-group/agent-commerce/blob/master/docs/configuration.md)
+enabled and ACG must still have the response.
+
+| Response to the saved payment                                                        | What the core does                                                                    |
+| ------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------- |
+| The gateway returns the result                                                       | Closes the attempt and returns the result                                             |
+| The gateway confirms settlement without a result, or refuses a payment marked `paid` | Closes the attempt and reports `PAYMENT_UNRESOLVED` once                              |
+| The gateway refuses a locally expired payment and no RPC URL is configured           | Closes the attempt and reports `PAYMENT_UNRESOLVED` once with "may have been charged" |
+| Any other response without a result                                                  | Reports `PAYMENT_UNRESOLVED` and keeps the attempt open                               |
+| No reply or an incomplete response                                                   | Reports `GATEWAY_UNREACHABLE` and keeps the attempt open                              |
+
+The core treats a `4xx` response as a refusal unless the status is `429` or the response includes `Retry-After`.
+After the attempt closes, repeating the call can charge you again.
+
+Within one client, two identical calls can make separate purchases if the first is still waiting for its initial
+payment reply. Clients that share a store can treat each other's calls as repeats even while they're in progress.
+
+To check an attempt without contacting the gateway, use `check_attempt(id)` or `acheck_attempt(id)` in Python, or
+`checkAttempt(id)` in TypeScript. If the attempt isn't open, you get `None` in Python or `undefined` in TypeScript.
+
+| Status    | What the client found                                                                                                   |
+| --------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `paid`    | The token contract marks the nonce as used. The attempt stays open so you can still request the result.                 |
+| `unpaid`  | The nonce is unused and a finalized block has reached expiry. The core closes the attempt and releases the reservation. |
+| `pending` | The nonce is unused, but the latest finalized block still predates expiry.                                              |
+| `unknown` | The network has no RPC URL, the request failed, or the endpoint returned the wrong chain ID or an invalid result.       |
+
+`paid` alone doesn't prove settlement. The
+[USDC contract](https://github.com/circlefin/stablecoin-evm/blob/master/contracts/v2/EIP3009.sol#L238-L252)
+also marks canceled authorizations as used. An expired payment can stay `pending` until the chain finalizes a block
+at or after expiry. Finality takes [about 15 minutes on Ethereum](https://ethereum.org/roadmap/single-slot-finality/).
+Timing varies by network.
+
+Use trusted endpoints in `rpc_urls` (`rpcUrls`). The core relies on their answers to decide when it can sign another
+payment. Client errors omit the RPC URL.
+
+By default, open attempts disappear when the process restarts. To keep them, pass a mutable mapping as `attempt_store`
+in Python. In TypeScript, pass an `attemptStore` with the `get`, `set`, `delete` and `values` methods of a `Map`.
+Those methods can return promises. Both package READMEs show how to store attempts in a file.
+
+- Finish each write before returning or resolving. The core sends the payment as soon as the write succeeds.
+- Remove attempts atomically and report whether the entry existed. Only the caller that removed an unused attempt
+  can subtract its amount from the daily total.
+- Keep `spend_store` (`spendStore`) as durable as the attempt store. If the daily total resets, releasing an old
+  reservation can drive it below zero.
+- Restrict access to the store. Anyone with the signed payment may be able to retrieve the paid response.
+  The store holds a hash of the call. It doesn't contain the raw tool input.
+
 ## Errors
 
 Runtime failures raise `AgentCommerceError`. Its short message starts with the code and omits secrets, so frameworks can
 show it to the model. For example: `LIMIT_EXCEEDED: Price is above the per-call limit`.
 
-| Code                  | When                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `LIMIT_EXCEEDED`      | The price is above the per-call limit or the remaining daily allowance                                                                                                                                                                                                                                                                                                                                                                |
-| `NETWORK_NOT_ALLOWED` | The gateway offered no acceptable payment: `exact`, EIP-3009, USDC, allowed network                                                                                                                                                                                                                                                                                                                                                   |
-| `PAYMENT_FAILED`      | The gateway rejected the signed payment (HTTP 402), or returned a failed `PAYMENT-RESPONSE` on another status (ACG uses 502). A rejection settles nothing. An unconfirmed settlement may still complete on chain; the message includes a valid transaction hash when available. The reserved amount remains in the daily total in both cases                                                                                          |
-| `BACKEND_ERROR`       | Any other non-2xx response, including redirects and an initial `402` without a readable x402 challenge. The error includes the HTTP status. If JSON encoding fails, there is no HTTP status and the client sends no request.                                                                                                                                                                                                          |
-| `GATEWAY_UNREACHABLE` | The client couldn't reach the gateway or read the full response within 60 seconds.                                                                                                                                                                                                                                                                                                                                                    |
+| Code                  | When                                                                                                                                                                                                                                                                                                                                                                                              |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `INPUT_INVALID`       | The client couldn't encode the input as JSON. It sent no request.                                                                                                                                                                                                                                                                                                                                 |
+| `LIMIT_EXCEEDED`      | The price is above the per-call limit or the remaining daily allowance                                                                                                                                                                                                                                                                                                                            |
+| `NETWORK_NOT_ALLOWED` | The gateway offered no acceptable payment: `exact`, EIP-3009, USDC, allowed network                                                                                                                                                                                                                                                                                                               |
+| `PAYMENT_FAILED`      | The core couldn't create a payment or access the attempt store, or the gateway rejected the signed payment (HTTP `402`). If `PAYMENT-RESPONSE` reports failure on another status (ACG uses `502`), the payment may still settle on chain. The message includes a valid transaction hash if available. You can [check the attempt](#payment-attempts) later.                                       |
+| `PAYMENT_UNRESOLVED`  | The core resent a [saved payment](#payment-attempts) but couldn't retrieve the result. It didn't sign a new payment.                                                                                                                                                                                                                                                                              |
+| `BACKEND_ERROR`       | Other HTTP errors, redirects or an initial `402` with an unreadable or missing x402 challenge. The error includes the HTTP status.                                                                                                                                                                                                                                                                |
+| `GATEWAY_UNREACHABLE` | The client couldn't reach the gateway or read the full response within 60 seconds.                                                                                                                                                                                                                                                                                                                |
 
-After a signed request, `BACKEND_ERROR` and `GATEWAY_UNREACHABLE` warn that a payment may have been sent.
-If `PAYMENT-RESPONSE` confirms settlement, `BACKEND_ERROR` reports that the payment settled. In the default
-`authorization` flow, ACG settles only after the backend succeeds.
+If a signed request fails with `BACKEND_ERROR` or `GATEWAY_UNREACHABLE`, the message warns that the client may have
+sent the payment and suggests repeating the call. If `PAYMENT-RESPONSE` confirms settlement, `BACKEND_ERROR` says
+the payment settled. In the default `authorization` flow, ACG settles only after the backend succeeds.
 
 ## Not supported
 

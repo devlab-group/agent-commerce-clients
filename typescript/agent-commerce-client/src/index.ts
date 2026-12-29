@@ -5,9 +5,11 @@ import type { PaymentRequired } from '@x402/fetch';
 
 /** Client failure categories; see {@link AgentCommerceError} */
 export type ErrorCode =
+  | 'INPUT_INVALID'
   | 'LIMIT_EXCEEDED'
   | 'NETWORK_NOT_ALLOWED'
   | 'PAYMENT_FAILED'
+  | 'PAYMENT_UNRESOLVED'
   | 'BACKEND_ERROR'
   | 'GATEWAY_UNREACHABLE';
 
@@ -19,12 +21,15 @@ export class AgentCommerceError extends Error {
   readonly code: ErrorCode;
   /** HTTP status, set for `BACKEND_ERROR` */
   readonly status?: number;
+  /** ID of the open payment, for use with {@link AgentCommerceClient.checkAttempt} */
+  readonly attemptId?: string;
 
-  constructor(code: ErrorCode, message: string, status?: number) {
+  constructor(code: ErrorCode, message: string, status?: number, attemptId?: string) {
     super(`${code}: ${message}`);
     this.name = 'AgentCommerceError';
     this.code = code;
     if (status !== undefined) this.status = status;
+    if (attemptId !== undefined) this.attemptId = attemptId;
   }
 }
 
@@ -36,6 +41,43 @@ export interface SpendStore {
    */
   add(day: string, amount: bigint): bigint | Promise<bigint>;
 }
+
+/** A signed payment stored as plain JSON for a possible repeat call */
+export interface Attempt {
+  /** EIP-3009 authorization nonce that identifies this attempt */
+  id: string;
+  /** SHA-256 hash of the payer address, gateway URL, resource ID and input */
+  call: string;
+  resource: string;
+  network: string;
+  /** Address of the USDC token contract */
+  asset: string;
+  payer: string;
+  /** Amount reserved as a string in USDC base units (6 decimals) */
+  amount: string;
+  /** UTC day (`YYYY-MM-DD`) when the client reserved the amount */
+  day: string;
+  /** Unix timestamp in seconds when the payment authorization expires */
+  expiresAt: number;
+  /** Keep the `PAYMENT-SIGNATURE` value private because it can grant access to the paid response */
+  payment: string;
+}
+
+/** Stores open attempts by ID, for example in a `Map<string, Attempt>` */
+export interface AttemptStore {
+  get(id: string): Attempt | undefined | Promise<Attempt | undefined>;
+  /** Must finish writing before returning or resolving so the client can safely send the payment */
+  set(id: string, attempt: Attempt): unknown;
+  /** Must remove the attempt atomically and return true only if it existed */
+  delete(id: string): boolean | Promise<boolean>;
+  values(): Iterable<Attempt> | Promise<Iterable<Attempt>>;
+}
+
+/**
+ * `paid` means the nonce is used. An unused nonce stays `pending` until a finalized
+ * block reaches expiry, then becomes `unpaid`. A failed or missing RPC check gives `unknown`.
+ */
+export type AttemptStatus = 'paid' | 'unpaid' | 'pending' | 'unknown';
 
 export interface AgentCommerceOptions {
   /** Gateway base URL, `http` or `https` */
@@ -54,7 +96,11 @@ export interface AgentCommerceOptions {
   approval?: 'paid' | 'always' | 'never';
   /** Daily spending counter, process memory by default */
   spendStore?: SpendStore;
-  /** Fetch implementation, `globalThis.fetch` by default */
+  /** Store for open payment attempts, kept in memory by default */
+  attemptStore?: AttemptStore;
+  /** JSON-RPC URLs keyed by network for checking open payments on chain */
+  rpcUrls?: Record<string, string>;
+  /** Gateway and JSON-RPC requests use `globalThis.fetch` unless you supply `fetch` */
   fetch?: typeof fetch;
 }
 
@@ -77,7 +123,18 @@ export interface InvokeResult {
 
 export interface AgentCommerceClient {
   listTools(): Promise<ResourceTool[]>;
+  /**
+   * Invoke a resource and pay if required. For a matching open attempt, reuse the
+   * saved payment unless the chain shows it expired unused. In that case the call
+   * can make a new payment.
+   */
   invoke(resource: string, input?: Record<string, unknown>): Promise<InvokeResult>;
+  /**
+   * Check an open payment through `rpcUrls` without contacting the gateway.
+   * Returns `undefined` if the attempt isn't open. An `unpaid` result closes the
+   * attempt and releases the reservation for the original UTC day.
+   */
+  checkAttempt(id: string): Promise<AttemptStatus | undefined>;
 }
 
 /** Create a spend store in process memory */
@@ -104,7 +161,9 @@ const NETWORKS = new Map<string, { mainnet: boolean; usdc?: string }>([
   ['eip155:43114', { mainnet: true, usdc: '0xB97EF9Ef8734C71904D8002F8b6Bc66Dd9c48a6E' }],
 ]);
 const TIMEOUT_MS = 60_000;
-const MAYBE_SENT = '; a payment may have been sent';
+const MAYBE_SENT = '; a payment may have been sent, repeat the call to check';
+// Function selector for the USDC contract's authorizationState(address authorizer, bytes32 nonce)
+const AUTHORIZATION_STATE = '0xe94a0102';
 
 // Accept bare gateway codes and x402 reason tokens for error details
 const token = (value: unknown, pattern: RegExp) =>
@@ -122,6 +181,17 @@ function toMicro(name: string, value: unknown): bigint {
   }
   const [whole, fraction = ''] = value.split('.');
   return BigInt(whole + fraction.padEnd(6, '0'));
+}
+
+// Ignore JSON object key order when matching a call to an open attempt
+async function callId(...parts: unknown[]): Promise<string> {
+  const sorted = JSON.stringify(parts, (_key, value) =>
+    typeof value === 'object' && value !== null && !Array.isArray(value)
+      ? Object.fromEntries(Object.keys(value).sort().map((key) => [key, value[key]]))
+      : value,
+  );
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(sorted));
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 
 const has = (list: unknown, item: string) => Array.isArray(list) && list.includes(item);
@@ -176,6 +246,18 @@ export function createAgentCommerceClient(options: AgentCommerceOptions): AgentC
   }
   const store = options.spendStore ?? memorySpendStore();
   if (typeof store.add !== 'function') throw new TypeError('spendStore must have an add method');
+  const attempts: AttemptStore = options.attemptStore ?? new Map<string, Attempt>();
+  if ((['get', 'set', 'delete', 'values'] as const).some((method) => typeof attempts[method] !== 'function')) {
+    throw new TypeError('attemptStore must have get, set, delete and values methods, like a Map');
+  }
+  const rpcUrls = new Map(Object.entries(options.rpcUrls ?? {}));
+  for (const [network, url] of rpcUrls) {
+    if (!networks.includes(network)) throw new TypeError('rpcUrls may only list networks that are in networks');
+    // Report the network because the RPC URL may contain an API key
+    if (!/^https?:\/\/[^/]/.test(url)) throw new TypeError(`rpcUrls for ${network} must be an http or https URL`);
+  }
+  // Skip attempts awaiting their first reply so parallel calls can pay separately
+  const awaited = new Set<string>();
   const fetchImpl = options.fetch ?? globalThis.fetch;
 
   // Accept exact EIP-3009 offers on configured networks, using their USDC asset
@@ -224,13 +306,14 @@ export function createAgentCommerceClient(options: AgentCommerceOptions): AgentC
   });
   const http = new x402HTTPClient(x402);
 
-  async function send(url: string, init: RequestInit, signed = false): Promise<Reply> {
+  async function send(url: string, init: RequestInit, attempt?: Attempt): Promise<Reply> {
     try {
       // Keep discovery requests and signed payments at the configured gateway
       const response = await fetchImpl(url, { ...init, redirect: 'manual', signal: AbortSignal.timeout(TIMEOUT_MS) });
       return { status: response.status, headers: response.headers, text: await response.text() };
     } catch {
-      throw new AgentCommerceError('GATEWAY_UNREACHABLE', `Gateway could not be reached${signed ? MAYBE_SENT : ''}`);
+      const note = attempt ? MAYBE_SENT : '';
+      throw new AgentCommerceError('GATEWAY_UNREACHABLE', `Gateway could not be reached${note}`, undefined, attempt?.id);
     }
   }
 
@@ -247,11 +330,12 @@ export function createAgentCommerceClient(options: AgentCommerceOptions): AgentC
 
   const gatewayCode = (reply: Reply) => gatewayToken((parse(reply) as { code?: unknown } | null)?.code);
 
-  function backendError(reply: Reply, note = '') {
+  function backendError(reply: Reply, note = '', attemptId?: string) {
     return new AgentCommerceError(
       'BACKEND_ERROR',
       `Gateway answered HTTP ${reply.status}${detail(gatewayCode(reply))}${note}`,
       reply.status,
+      attemptId,
     );
   }
 
@@ -274,29 +358,101 @@ export function createAgentCommerceClient(options: AgentCommerceOptions): AgentC
     }
   }
 
-  async function sign(required: PaymentRequired) {
+  // Only the caller that removes the attempt can release its reservation
+  async function close(attempt: Attempt, unpaid = false) {
+    try {
+      if ((await attempts.delete(attempt.id)) && unpaid) await store.add(attempt.day, -BigInt(attempt.amount));
+    } catch {
+      console.warn(`agent-commerce: payment attempt ${attempt.id} could not be closed`);
+    }
+  }
+
+  async function chainStatus({ network, asset, payer, id, expiresAt }: Attempt): Promise<AttemptStatus> {
+    const url = rpcUrls.get(network);
+    if (!url) return 'unknown';
+    const rpc = async (method: string, ...params: unknown[]) => {
+      const body = JSON.stringify({ jsonrpc: '2.0', id: 1, method, params });
+      const reply = await send(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body });
+      return JSON.parse(reply.text).result;
+    };
+    try {
+      if (BigInt(await rpc('eth_chainId')) !== BigInt(network.split(':')[1]!)) return 'unknown';
+      // Read the finalized block first so the nonce check uses that block or a newer one
+      const finalizedAt = BigInt((await rpc('eth_getBlockByNumber', 'finalized', false)).timestamp);
+      const data = `${AUTHORIZATION_STATE}${payer.slice(2).toLowerCase().padStart(64, '0')}${id.slice(2)}`;
+      const used = await rpc('eth_call', { to: asset, data }, 'latest');
+      if (!/^0x0{63}[01]$/.test(used)) return 'unknown';
+      if (used.endsWith('1')) return 'paid';
+      return finalizedAt >= expiresAt ? 'unpaid' : 'pending';
+    } catch {
+      return 'unknown';
+    }
+  }
+
+  async function check(attempt: Attempt): Promise<AttemptStatus> {
+    const status = await chainStatus(attempt);
+    if (status === 'unpaid') await close(attempt, true);
+    return status;
+  }
+
+  // Save before sending so the client can reuse the payment if the reply is lost
+  async function record(attempt: Attempt) {
+    awaited.add(attempt.id);
+    try {
+      await attempts.set(attempt.id, attempt);
+    } catch {
+      awaited.delete(attempt.id);
+      try {
+        // Clear any partial write before releasing the reservation, since a later call could resend the payment
+        await attempts.delete(attempt.id);
+        await store.add(attempt.day, -BigInt(attempt.amount));
+      } catch {
+        // Keep the amount in the daily total if cleanup fails
+      }
+      throw new AgentCommerceError('PAYMENT_FAILED', 'Payment attempt could not be saved; nothing was sent');
+    }
+  }
+
+  async function sign(required: PaymentRequired, resource: string, call: string): Promise<Attempt> {
     try {
       // Filter unacceptable offers before x402 selects one
       const accepts = required.accepts.filter(acceptable);
       if (accepts.length === 0) {
         throw new AgentCommerceError('NETWORK_NOT_ALLOWED', 'Gateway offered no exact USDC payment on an allowed network');
       }
-      const payload = await x402.createPaymentPayload({ ...required, accepts });
-      // Add the payment id some ACG resources require. Nothing is retried, therefore each payment gets a new one
+      const offered = { ...required, accepts };
+      const payload = await x402.createPaymentPayload(offered);
+      // Give each payment a unique ID so ACG can find the stored response if we resend it
       const { info } = (payload.extensions?.['payment-identifier'] ?? {}) as { info?: { required?: unknown; id?: string } };
-      if (info?.required === true) info.id = crypto.randomUUID();
-      return payload;
+      if (typeof info?.required === 'boolean') info.id = crypto.randomUUID();
+      const { authorization } = payload.payload as { authorization: { from: string; nonce: string; validBefore: string } };
+      const { day, amount } = reservations.get(offered)!;
+      const attempt: Attempt = {
+        id: authorization.nonce,
+        call,
+        resource,
+        network: payload.accepted.network,
+        asset: payload.accepted.asset,
+        payer: authorization.from,
+        amount: String(amount),
+        day,
+        expiresAt: Number(authorization.validBefore),
+        payment: http.encodePaymentSignatureHeader(payload)['PAYMENT-SIGNATURE']!,
+      };
+      await record(attempt);
+      return attempt;
     } catch (error) {
       if (error instanceof AgentCommerceError) throw error;
       throw new AgentCommerceError('PAYMENT_FAILED', 'Payment could not be created');
     }
   }
 
-  function finish(reply: Reply, paid: boolean): InvokeResult {
+  // Associate payment errors with the signed request that produced this reply
+  function finish(reply: Reply, attempt?: Attempt): InvokeResult {
     const payment = settlement(reply);
     const transaction = token(payment?.transaction, /^0x[0-9a-fA-F]{64}$/);
     const tx = transaction && `tx ${transaction}`;
-    if (payment?.success === false || (paid && reply.status === 402)) {
+    if (payment?.success === false || (attempt && reply.status === 402)) {
       const reason = reasonToken(payment?.errorReason ?? challenge(reply)?.error);
       if (reply.status === 402) {
         throw new AgentCommerceError('PAYMENT_FAILED', `Gateway did not accept the payment${detail(gatewayCode(reply), reason)}`);
@@ -304,15 +460,54 @@ export function createAgentCommerceClient(options: AgentCommerceOptions): AgentC
       // Failed settlement on another status (ACG uses 502) may still complete on chain
       throw new AgentCommerceError(
         'PAYMENT_FAILED',
-        `Settlement not confirmed${detail(reason, tx)}; the payment may still complete on chain`,
+        `Settlement not confirmed${detail(reason, tx)}; the payment may still complete on chain, repeat the call to check`,
+        undefined,
+        attempt?.id,
       );
     }
     if (!ok(reply)) {
+      if (!attempt) throw backendError(reply);
       // With `upfront`, ACG can settle the payment before the backend fails
-      const settled = payment?.success === true ? `; the payment was settled${detail(tx)}` : MAYBE_SENT;
-      throw backendError(reply, paid ? settled : '');
+      if (payment?.success === true) throw backendError(reply, `; the payment was settled${detail(tx)}`);
+      throw backendError(reply, MAYBE_SENT, attempt.id);
     }
     return { status: reply.status, body: parse(reply), payment };
+  }
+
+  // Look for an earlier payment that matches this call and can be resent
+  async function findOpen(call: string): Promise<Attempt | undefined> {
+    try {
+      return [...(await attempts.values())].find((attempt) => attempt.call === call && !awaited.has(attempt.id));
+    } catch {
+      throw new AgentCommerceError('PAYMENT_FAILED', 'Payment attempts could not be read; nothing was sent');
+    }
+  }
+
+  // Handle the reply to a saved payment without signing a new one
+  async function repeat(attempt: Attempt, status: AttemptStatus, reply: Reply): Promise<InvokeResult> {
+    const settled = settlement(reply)?.success;
+    if (ok(reply) && settled !== false) {
+      await close(attempt);
+      return finish(reply, attempt);
+    }
+    // Treat a 4xx as a refusal unless it is 429 or includes Retry-After
+    const refused = reply.status >= 400 && reply.status < 500 && reply.status !== 429 && !reply.headers.has('retry-after');
+    const paid = settled === true || (refused && status === 'paid');
+    // Without an RPC URL, warn once if the gateway refuses an expired payment, then close the attempt
+    const lost = refused && !rpcUrls.has(attempt.network) && Date.now() / 1000 >= attempt.expiresAt;
+    if (paid || lost) {
+      await close(attempt);
+      throw new AgentCommerceError(
+        'PAYMENT_UNRESOLVED',
+        `The earlier payment for this call ${paid ? 'was settled' : 'may have been charged'}, but its result is not available; a new call makes a new payment`,
+      );
+    }
+    throw new AgentCommerceError(
+      'PAYMENT_UNRESOLVED',
+      'The earlier payment for this call is not confirmed yet, and nothing new was paid; repeat the call later',
+      undefined,
+      attempt.id,
+    );
   }
 
   return {
@@ -357,30 +552,46 @@ export function createAgentCommerceClient(options: AgentCommerceOptions): AgentC
     async invoke(resource, input = {}) {
       const url = `${base}/api/resources/${encodeURIComponent(resource)}/invoke`;
       let body: string;
+      let call: string;
       try {
         body = JSON.stringify(input);
+        call = await callId(wallet.address.toLowerCase(), base, resource, input);
       } catch {
-        throw new AgentCommerceError('BACKEND_ERROR', 'Input is not valid JSON data; nothing was sent');
+        throw new AgentCommerceError('INPUT_INVALID', 'Input is not valid JSON data; nothing was sent');
       }
-      const post = (payment?: Record<string, string>) =>
-        send(
-          url,
-          {
-            method: 'POST',
-            headers: { 'content-type': 'application/json', accept: 'application/json', ...payment },
-            body,
-          },
-          payment !== undefined,
-        );
+      const post = (attempt?: Attempt) => {
+        const headers = { 'content-type': 'application/json', accept: 'application/json' };
+        const payment = attempt && { 'PAYMENT-SIGNATURE': attempt.payment };
+        return send(url, { method: 'POST', headers: { ...headers, ...payment }, body }, attempt);
+      };
+
+      const open = await findOpen(call);
+      if (open) {
+        const status = await check(open);
+        if (status !== 'unpaid') return repeat(open, status, await post(open));
+      }
 
       const first = await post();
-      if (first.status !== 402) return finish(first, false);
+      if (first.status !== 402) return finish(first);
 
       const required = challenge(first);
       if (!required) throw backendError(first);
-      const payload = await sign(required);
-      // Send the signed payment once; do not retry it
-      return finish(await post(http.encodePaymentSignatureHeader(payload)), true);
+      const attempt = await sign(required, resource, call);
+      try {
+        // Only a later invocation can resend this payment
+        const reply = await post(attempt);
+        const settled = settlement(reply)?.success;
+        // Close on delivery, rejection or confirmed settlement, even if the backend failed
+        if (reply.status === 402 || settled === true || (ok(reply) && settled !== false)) await close(attempt);
+        return finish(reply, attempt);
+      } finally {
+        awaited.delete(attempt.id);
+      }
+    },
+
+    async checkAttempt(id) {
+      const attempt = await attempts.get(id);
+      return attempt && check(attempt);
     },
   };
 }

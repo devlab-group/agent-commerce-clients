@@ -25,6 +25,7 @@ KEYS = {
     "maxPerCall": "max_per_call",
     "maxPerDay": "max_per_day",
     "allowMainnet": "allow_mainnet",
+    "rpcUrls": "rpc_urls",
 }
 
 
