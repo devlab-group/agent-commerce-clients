@@ -168,6 +168,7 @@ describe('conformance: invocations', () => {
 describe('conformance: attempts', () => {
   const START = new Date('2026-11-13T12:00:00Z').getTime();
   const RPC = 'https://rpc.example.com';
+  const FINALIZED = '0x64';
   const paymentOf = (request: Recorded) => JSON.parse(Buffer.from(request.headers.get('payment-signature')!, 'base64').toString());
 
   for (const scenario of scenarios.attempts) {
@@ -175,7 +176,9 @@ describe('conformance: attempts', () => {
       const store = memorySpendStore();
       const attempts = new Map<string, Attempt>();
       let mock = scripted([]);
-      let chain: { finalizedAfter?: number; used?: boolean; chainId?: number; networkError?: boolean } | undefined;
+      let chain:
+        | { finalizedAfter?: number; used?: boolean; usedAtFinalized?: boolean | null; chainId?: number; networkError?: boolean }
+        | undefined;
       let sent: Recorded | undefined;
 
       const rpc = async (init?: RequestInit) => {
@@ -183,21 +186,31 @@ describe('conformance: attempts', () => {
         const { method, params } = JSON.parse(init!.body as string);
         const { authorization } = paymentOf(sent!).payload;
         const state = `0xe94a0102${authorization.from.slice(2).toLowerCase().padStart(64, '0')}${authorization.nonce.slice(2)}`;
+        const finalized = { number: FINALIZED, timestamp: `0x${(START / 1000 + (chain.finalizedAfter ?? 0)).toString(16)}` };
+        const block = method === 'eth_call' ? params[1] : undefined;
+        expect([undefined, 'latest', FINALIZED]).toContain(block);
+        const used = block === FINALIZED && chain.usedAtFinalized !== undefined ? chain.usedAtFinalized : (chain.used ?? false);
+        if (used === null) {
+          return new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, error: { code: -32000, message: 'no state' } }));
+        }
         const answers: Record<string, [unknown[], unknown]> = {
           eth_chainId: [[], `0x${(chain.chainId ?? 84532).toString(16)}`],
-          eth_getBlockByNumber: [['finalized', false], { timestamp: `0x${(START / 1000 + (chain.finalizedAfter ?? 0)).toString(16)}` }],
-          eth_call: [[{ to: paymentOf(sent!).accepted.asset, data: state }, 'latest'], `0x${(chain.used ? '1' : '0').padStart(64, '0')}`],
+          eth_getBlockByNumber: [['finalized', false], finalized],
+          eth_call: [[{ to: paymentOf(sent!).accepted.asset, data: state }, block], `0x${(used ? '1' : '0').padStart(64, '0')}`],
         };
         const [expected, result] = answers[method]!;
         expect(params).toEqual(expected);
         return new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result }));
       };
       const fetch = (url: string | URL | Request, init?: RequestInit) => (String(url) === RPC ? rpc(init) : mock.fetch(url, init));
-      const client = createAgentCommerceClient(options(scenario.config, { fetch, spendStore: store, attemptStore: attempts }));
+      const start = (changes: Record<string, unknown>) =>
+        createAgentCommerceClient(options({ ...scenario.config, ...changes }, { fetch, spendStore: store, attemptStore: attempts }));
+      let client = start({});
 
       let elapsed = 0;
-      for (const { after = 0, call, rpc: node, responses, expect: expected } of scenario.steps) {
+      for (const { after = 0, config, call, rpc: node, responses, expect: expected } of scenario.steps) {
         for (const key of Object.keys(expected)) expect(KNOWN_STEP_KEYS.has(key)).toBe(true);
+        if (config) client = start(config);
         elapsed += after;
         vi.setSystemTime(START + elapsed * 1000);
         mock = scripted(responses);
@@ -218,10 +231,12 @@ describe('conformance: attempts', () => {
         expect(mock.requests).toHaveLength(expected.requests);
         const payments = signed(mock.requests);
         expect(payments).toHaveLength(expected.signatures);
-        const header = (request?: Recorded) => request?.headers.get('payment-signature');
-        if (expected.payment === 'same') expect(header(payments[0])).toBe(header(sent));
-        else expect(header(payments[0])).not.toBe(header(sent));
-        sent = payments[0];
+        if (payments[0]) {
+          const header = (request?: Recorded) => request?.headers.get('payment-signature');
+          if (expected.payment === 'same') expect(header(payments[0])).toBe(header(sent));
+          else expect(header(payments[0])).not.toBe(header(sent));
+          sent = payments[0];
+        }
         expect(attempts.size).toBe(expected.openAttempts);
         expect(await store.add(utcDay(), 0n)).toBe(micro(expected.spentAfter));
       }

@@ -68,13 +68,15 @@ key that signs offline and must never be funded.
 
 - Each `attempts[]` scenario starts with one client and empty spend and attempt stores. The test runs `steps` in order.
   Each step advances the clock by `after` seconds (default `0`), runs `call` and checks the outcome against `expect`.
-  Gateway `responses` follow the format in `invocations`.
+  `config` on a step restarts the client with those changes to the scenario's `config` and keeps both stores. Gateway
+  `responses` follow the format in `invocations`.
   - `rpc` sets the mock replies for `rpcUrls`. Omit `rpc` or set `networkError: true` to simulate a connection failure.
     - `finalizedAfter` gives the finalized block's timestamp in seconds from the start of the scenario (default `0`).
     - `used` indicates whether the contract has marked the nonce as used (default `false`).
+    - `usedAtFinalized` replaces `used` for a call at the finalized block's number. `null` makes that call fail.
     - `chainId` defaults to `84532`.
   - Set `expect.payment` to `same` for an exact match with the previous step's `PAYMENT-SIGNATURE`. Use `new` for the
-    first payment or a different signature.
+    first payment or a different signature. Leave it out if the step sends no signature.
   - `expect.error.attemptId` requires an open attempt ID on the error when `true` and no ID when `false`.
   - `expect.openAttempts` counts the attempts left in the store.
   - Under `expect`, `requests`, `signatures`, `result`, `error` and `spentAfter` follow the rules for `invocations`. The
@@ -91,5 +93,5 @@ key that signs offline and must never be funded.
 6. No retries after payment submission and no redirects during invocation or discovery - `invocations`, `discovery`.
 7. Error handling and error codes - `invocations`, `discovery`.
 8. The client adds a payment ID when offered and uses x402 even when MPP comes first - `invocations`.
-9. The client resends a payment while its outcome is unknown and releases the reservation if the payment expires unused
-   on chain - `attempts`.
+9. The client resends a payment while its outcome is unknown, unless the current settings no longer allow it, and
+   releases the reservation if the payment expires unused on chain - `attempts`.

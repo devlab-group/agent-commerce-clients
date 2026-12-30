@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { inspect } from 'node:util';
@@ -642,15 +642,21 @@ describe('payment attempts', () => {
       payments: [] as string[],
       requests: 0,
       finalizedAt: 0,
-      answers: { eth_chainId: '0x14a34', eth_call: UNUSED } as Record<string, unknown>,
+      // Nonces the contract marks as used
+      used: new Set<string>(),
+      answers: { eth_chainId: '0x14a34' } as Record<string, unknown>,
     };
     const fetch = async (url: string | URL | Request, init?: RequestInit) => {
       const payment = new Headers(init?.headers).get('payment-signature');
       if (String(url) === RPC) {
         expect(payment).toBeNull();
-        const { method } = JSON.parse(init!.body as string);
-        const answers = { eth_getBlockByNumber: { timestamp: `0x${state.finalizedAt.toString(16)}` }, ...state.answers };
-        return new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: answers[method as keyof typeof answers] }));
+        const { method, params } = JSON.parse(init!.body as string);
+        const answers: Record<string, unknown> = {
+          eth_getBlockByNumber: { number: '0x64', timestamp: `0x${state.finalizedAt.toString(16)}` },
+          eth_call: state.used.has(`0x${params[0]?.data?.slice(-64)}`) ? USED : UNUSED,
+          ...state.answers,
+        };
+        return new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: answers[method] }));
       }
       state.requests += 1;
       if (!payment) return toResponse(PAY[0]!);
@@ -773,6 +779,43 @@ describe('payment attempts', () => {
     }
   });
 
+  it('uses no allowance when the documented file store cannot write', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'acg-attempts-'));
+    try {
+      const folder = join(directory, 'missing');
+      const gateway = shop(false);
+      const spend = memorySpendStore();
+      const attemptStore = fileAttemptStore(join(folder, 'attempts.json'));
+      const limits = { maxPerCall: '0.05', maxPerDay: '0.01' };
+      const buyer = client({ fetch: gateway.fetch, attemptStore, spendStore: spend }, limits);
+      for (let call = 0; call < 2; call += 1) {
+        const error = await failure(buyer.invoke('report', {}));
+        expect(error.message).toBe('PAYMENT_FAILED: Payment attempt could not be saved; nothing was sent');
+      }
+      expect(gateway.payments).toEqual([]);
+      expect(await spend.add(utcDay(), 0n)).toBe(0n);
+      mkdirSync(folder);
+      expect((await buyer.invoke('report', {})).status).toBe(200);
+    } finally {
+      rmSync(directory, { recursive: true });
+    }
+  });
+
+  it('the documented file store keeps an attempt it cannot remove from the file', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'acg-attempts-'));
+    try {
+      const folder = join(directory, 'attempts');
+      mkdirSync(folder);
+      const attemptStore = fileAttemptStore(join(folder, 'attempts.json'));
+      const { id } = await loseReply({ attemptStore });
+      renameSync(folder, join(directory, 'elsewhere'));
+      expect(() => attemptStore.delete(id)).toThrow('ENOENT');
+      expect(await attemptStore.get(id)).toMatchObject({ id });
+    } finally {
+      rmSync(directory, { recursive: true });
+    }
+  });
+
   it.each<[string, Partial<AgentCommerceOptions>, string]>([
     ['payer', { wallet: privateKeyToAccount(`0x${'11'.repeat(32)}`) }, 'report'],
     ['gateway', { gatewayUrl: 'https://other.example.com' }, 'report'],
@@ -855,6 +898,68 @@ describe('payment attempts', () => {
     expect(await buyer.checkAttempt(id)).toBe(status === 'unpaid' ? undefined : status);
     expect(await spend.add(utcDay(), 0n)).toBe(spent);
     expect(gateway.requests).toBe(2);
+  });
+
+  it.each([{}, { number: null }, { number: 'latest' }])(
+    'does not call an expired payment unpaid when the finalized block is %j',
+    async (block) => {
+      const { gateway, attempts, spend, buyer, id } = await loseReply(RPCS);
+      const timestamp = `0x${attempts.get(id)!.expiresAt.toString(16)}`;
+      gateway.answers.eth_getBlockByNumber = { timestamp, ...block };
+      expect(await buyer.checkAttempt(id)).toBe('unknown');
+      expect([attempts.size, await spend.add(utcDay(), 0n)]).toEqual([1, 10_000n]);
+    },
+  );
+
+  // Lose the replies to two identical parallel calls
+  async function loseTwoReplies() {
+    const gateway = shop();
+    const attempts = new Map<string, Attempt>();
+    const spend = memorySpendStore();
+    // Hold the first signed request until the second one arrives, or the second call would repeat the first payment
+    const fetch = (async (url, init) => {
+      const reply = gateway.fetch(url, init);
+      if (gateway.lost && new Headers(init?.headers).has('payment-signature')) {
+        await Promise.allSettled([reply]);
+        await vi.waitFor(() => expect(gateway.payments).toHaveLength(2));
+      }
+      return reply;
+    }) as typeof globalThis.fetch;
+    const buyer = client({ fetch, attemptStore: attempts, spendStore: spend, ...RPCS });
+    const errors = await Promise.all([failure(buyer.invoke('report', {})), failure(buyer.invoke('report', {}))]);
+    expect(errors.map((error) => error.code)).toEqual(['GATEWAY_UNREACHABLE', 'GATEWAY_UNREACHABLE']);
+    expect(attempts.size).toBe(2);
+    gateway.lost = false;
+    return { gateway, attempts, spend, buyer, both: [...attempts.values()] };
+  }
+
+  it.each([
+    [0, true],
+    [0, false],
+    [1, true],
+    [1, false],
+  ])('a repeat asks for the settled one of two lost payments (number %i, other expired: %j)', async (settled, expired) => {
+    const { gateway, attempts, spend, buyer, both } = await loseTwoReplies();
+    gateway.used.add(both[settled]!.id);
+    gateway.finalizedAt = expired ? both[1]!.expiresAt : 0;
+
+    const result = await buyer.invoke('report', {});
+
+    expect(result.body).toEqual({ ok: true });
+    // The third signed request repeats the settled payment, and nothing new was signed
+    expect(gateway.payments.slice(2)).toEqual([both[settled]!.payment]);
+    // An unused payment is closed and its amount returned only after it expires
+    expect([...attempts.keys()]).toEqual(expired ? [] : [both[1 - settled]!.id]);
+    expect(await spend.add(utcDay(), 0n)).toBe(expired ? 10_000n : 20_000n);
+  });
+
+  it('a repeat pays once more when both lost payments expired unused', async () => {
+    const { gateway, attempts, spend, buyer, both } = await loseTwoReplies();
+    gateway.finalizedAt = both[1]!.expiresAt;
+    await buyer.invoke('report', {});
+    expect(gateway.payments).toHaveLength(3);
+    expect(new Set(gateway.payments).size).toBe(3);
+    expect([attempts.size, await spend.add(utcDay(), 0n)]).toEqual([0, 10_000n]);
   });
 
   it('checkAttempt without an RPC endpoint is unknown', async () => {

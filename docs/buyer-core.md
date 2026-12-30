@@ -119,13 +119,19 @@ confirmation leaves it open.
 
 To recover a result, call `invoke` again with the same wallet, gateway, resource and input. The order of JSON object
 keys doesn't matter. If the network has an RPC endpoint, the core checks the open attempt first. If it expired unused,
-the core releases the reservation for the original UTC day and starts a fresh call. That call may incur a new charge.
+the core releases the reservation for the original UTC day and starts a fresh call. That call may incur a new charge. If
+several open attempts match the call, the core checks each of them and prefers one that is already `paid`.
 
 Otherwise the core resends the saved `PAYMENT-SIGNATURE` without reserving more money. This can complete a purchase that
 never reached the gateway. The token contract accepts the same nonce only once. To retrieve a previous result, the
 resource must have
 [`idempotency.redelivery`](https://github.com/devlab-group/agent-commerce/blob/master/docs/configuration.md) enabled and
 ACG must still have the response. That response can be old: check `redelivered` if the age of the data matters.
+
+The core compares a saved payment with the current `networks` and limits before resending it. If a restart with tighter
+settings would no longer allow the payment, the core holds it back and reports `PAYMENT_UNRESOLVED` without sending
+anything. It resends such a payment only if the chain shows it `paid` or after it expires, when it can no longer charge
+you.
 
 | Response to the saved payment                                                        | What the core does                                                                    |
 | ------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------- |
@@ -135,8 +141,9 @@ ACG must still have the response. That response can be old: check `redelivered` 
 | Any other response without a result                                                  | Reports `PAYMENT_UNRESOLVED` and keeps the attempt open                               |
 | No reply or an incomplete response                                                   | Reports `GATEWAY_UNREACHABLE` and keeps the attempt open                              |
 
-The core treats a `4xx` response as a refusal unless the status is `429` or the response includes `Retry-After`. After
-the attempt closes, repeating the call can charge you again.
+The core treats `402` and `409` as a refusal unless the response includes `Retry-After`. Other statuses, such as `403`,
+`404` or `408`, can come from a proxy in front of the gateway and leave the attempt open. After the attempt closes,
+repeating the call can charge you again.
 
 Within one client, two identical calls can make separate purchases if the first is still waiting for its initial payment
 reply. Clients that share a store can treat each other's calls as repeats even while they're in progress.
@@ -144,12 +151,12 @@ reply. Clients that share a store can treat each other's calls as repeats even w
 To check an attempt without contacting the gateway, use `check_attempt(id)` or `acheck_attempt(id)` in Python, or
 `checkAttempt(id)` in TypeScript. If the attempt isn't open, you get `None` in Python or `undefined` in TypeScript.
 
-| Status    | What the client found                                                                                                   |
-| --------- | ----------------------------------------------------------------------------------------------------------------------- |
-| `paid`    | The token contract marks the nonce as used. The attempt stays open so you can still request the result.                 |
-| `unpaid`  | The nonce is unused and a finalized block has reached expiry. The core closes the attempt and releases the reservation. |
-| `pending` | The nonce is unused, but the latest finalized block still predates expiry.                                              |
-| `unknown` | The network has no RPC URL, the request failed, or the endpoint returned the wrong chain ID or an invalid result.       |
+| Status    | What the client found                                                                                                                               |
+| --------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `paid`    | The token contract marks the nonce as used. The attempt stays open so you can still request the result.                                             |
+| `unpaid`  | The nonce is unused at a finalized block that has reached expiry. The core closes the attempt and releases the reservation.                         |
+| `pending` | The nonce is unused, but the latest finalized block still predates expiry.                                                                          |
+| `unknown` | The network has no RPC URL, the request failed, or the endpoint returned the wrong chain ID, an invalid result or no state for the finalized block. |
 
 `paid` alone doesn't prove settlement. The
 [USDC contract](https://github.com/circlefin/stablecoin-evm/blob/fc85788bc7c23cefe3df1a757133048bfddadeaa/contracts/v2/EIP3009.sol#L252-L268)
@@ -158,7 +165,10 @@ or after expiry. Finality takes [about 15 minutes on Ethereum](https://ethereum.
 Timing varies by network.
 
 Use trusted endpoints in `rpc_urls` (`rpcUrls`). The core relies on their answers to decide when it can sign another
-payment. Client errors omit the RPC URL.
+payment. Client errors omit the RPC URL. Before it reports `unpaid`, the core reads the nonce at the finalized block
+itself, because a provider with several nodes can answer `latest` from a node that lags behind. The endpoint must still
+have the contract state for that block, which can be many blocks old on an L2. If the node has pruned it, the status is
+`unknown` and the attempt stays open.
 
 By default, open attempts disappear when the process restarts. To keep them, pass a mutable mapping as `attempt_store`
 in Python. In TypeScript, pass an `attemptStore` with the `get`, `set`, `delete` and `values` methods of a `Map`. Those
@@ -183,7 +193,7 @@ show it to the model. For example: `LIMIT_EXCEEDED: Price is above the per-call 
 | `LIMIT_EXCEEDED`      | The price is above the per-call limit or the remaining daily allowance                                                                                                                                                                                                                                                                                      |
 | `NETWORK_NOT_ALLOWED` | The gateway offered no acceptable payment: `exact`, EIP-3009, USDC, allowed network, valid for at most an hour                                                                                                                                                                                                                                              |
 | `PAYMENT_FAILED`      | The core couldn't create a payment or access the attempt store, or the gateway rejected the signed payment (HTTP `402`). If `PAYMENT-RESPONSE` reports failure on another status (ACG uses `502`), the payment may still settle on chain. The message includes a valid transaction hash if available. You can [check the attempt](#payment-attempts) later. |
-| `PAYMENT_UNRESOLVED`  | The core resent a [saved payment](#payment-attempts) but couldn't retrieve the result. It didn't sign a new payment.                                                                                                                                                                                                                                        |
+| `PAYMENT_UNRESOLVED`  | The core resent a [saved payment](#payment-attempts) but couldn't retrieve the result, or held it back because it is outside the current networks or limits. It didn't sign a new payment.                                                                                                                                                                  |
 | `BACKEND_ERROR`       | Other HTTP errors, redirects or an initial `402` with an unreadable or missing x402 challenge. The error includes the HTTP status.                                                                                                                                                                                                                          |
 | `GATEWAY_UNREACHABLE` | The client couldn't reach the gateway, or couldn't read the full response within 60 seconds and 10 MiB.                                                                                                                                                                                                                                                     |
 

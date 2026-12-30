@@ -918,13 +918,18 @@ class Shop:
         self.payments = []
         self.requests = 0
         self.finalized_at = 0
-        self.answers = {"eth_chainId": "0x14a34", "eth_call": UNUSED}
+        # Nonces the contract marks as used
+        self.used = set()
+        self.answers = {"eth_chainId": "0x14a34"}
 
     def __call__(self, request):
         if request.url.host == "rpc.example.com":
             assert "payment-signature" not in request.headers
-            method = json.loads(request.content)["method"]
-            answers = {"eth_getBlockByNumber": {"timestamp": hex(self.finalized_at)}, **self.answers}
+            question = json.loads(request.content)
+            method, params = question["method"], question["params"]
+            answers = {"eth_getBlockByNumber": {"number": "0x64", "timestamp": hex(self.finalized_at)}, **self.answers}
+            if method == "eth_call" and method not in answers:
+                answers[method] = USED if "0x" + params[0]["data"][-64:] in self.used else UNUSED
             return httpx.Response(200, json={"jsonrpc": "2.0", "id": 1, "result": answers[method]})
         self.requests += 1
         if "payment-signature" in request.headers:
@@ -1038,19 +1043,46 @@ def test_a_restarted_client_resends_the_saved_payment():
     assert saved == {}
 
 
-def test_the_documented_file_store_survives_a_restart_and_is_private_to_its_owner(tmp_path):
+@pytest.fixture
+def file_store(tmp_path):
+    """The `FileAttempts` class from the README"""
     readme = (Path(__file__).parents[1] / "README.md").read_text(encoding="utf-8")
     [example] = [block for block in re.findall(r"```python\n(.*?)```", readme, re.DOTALL) if "FileAttempts" in block]
     (tmp_path / "example.py").write_text(example)
-    store = runpy.run_path(str(tmp_path / "example.py"))["FileAttempts"]
-    path, shop = tmp_path / "attempts.json", Shop()
+    return runpy.run_path(str(tmp_path / "example.py"))["FileAttempts"]
 
-    lose_a_reply(shop, attempt_store=store(str(path)))
+
+def test_the_documented_file_store_survives_a_restart_and_is_private_to_its_owner(file_store, tmp_path):
+    path, shop = tmp_path / "attempts.json", Shop()
+    lose_a_reply(shop, attempt_store=file_store(str(path)))
     assert path.stat().st_mode & 0o077 == 0
     assert "private topic" not in path.read_text()
-    make(shop, attempt_store=store(str(path))).invoke("report", {"topic": "private topic"})
+    make(shop, attempt_store=file_store(str(path))).invoke("report", {"topic": "private topic"})
     assert len(shop.payments) == 2 and shop.payments[0] == shop.payments[1]
     assert path.read_text() == "{}"
+
+
+def test_a_failed_write_of_the_documented_file_store_uses_no_allowance(file_store, tmp_path):
+    folder, shop, spend = tmp_path / "missing", Shop(lost=False), MemorySpendStore()
+    client = make(shop, attempt_store=file_store(str(folder / "a.json")), spend_store=spend, max_per_day="0.01")
+    for _ in range(2):
+        with pytest.raises(AgentCommerceError) as raised:
+            client.invoke("report", {})
+        assert str(raised.value) == "PAYMENT_FAILED: Payment attempt could not be saved; nothing was sent"
+    assert (shop.payments, spend.add(DAY, 0)) == ([], 0)
+    folder.mkdir()
+    assert client.invoke("report", {}).status == 200
+
+
+def test_the_documented_file_store_keeps_an_attempt_it_cannot_remove_from_the_file(file_store, tmp_path):
+    folder = tmp_path / "attempts"
+    folder.mkdir()
+    store = file_store(str(folder / "a.json"))
+    _, _, error = lose_a_reply(Shop(), attempt_store=store)
+    folder.rename(tmp_path / "elsewhere")
+    with pytest.raises(OSError):
+        store.pop(error.attempt_id)
+    assert list(store) == [error.attempt_id]
 
 
 @pytest.mark.parametrize(
@@ -1177,6 +1209,59 @@ def test_check_attempt_reports_what_the_chain_says(used, expired_for, status, le
     assert check() == (None if status == "unpaid" else status)
     assert spend.add(DAY, 0) == spent
     assert shop.requests == 2
+
+
+@pytest.mark.parametrize("block", [{}, {"number": None}, {"number": "latest"}], ids=str)
+def test_an_expired_payment_is_not_unpaid_without_a_finalized_block_number(block):
+    shop, spend = Shop(), MemorySpendStore()
+    client, attempts, error = lose_a_reply(shop, spend_store=spend, **RPCS)
+    expiry = hex(attempts[error.attempt_id].expires_at)
+    shop.answers["eth_getBlockByNumber"] = {"timestamp": expiry, **block}
+    assert client.check_attempt(error.attempt_id) == "unknown"
+    assert (len(attempts), spend.add(DAY, 0)) == (1, 10_000)
+
+
+async def lose_two_replies(shop, **overrides):
+    """Lose the replies to two identical parallel calls and return the client and both attempts"""
+
+    async def interleaved(request):
+        await asyncio.sleep(0)
+        return shop(request)
+
+    attempts = {}
+    client = make(interleaved, attempt_store=attempts, **RPCS, **overrides)
+    errors = await asyncio.gather(*(client.ainvoke("report", {}) for _ in range(2)), return_exceptions=True)
+    assert [error.code for error in errors] == ["GATEWAY_UNREACHABLE"] * 2
+    assert len(attempts) == 2
+    shop.lost = False
+    return client, attempts, list(attempts.values())
+
+
+@pytest.mark.parametrize("expired", [True, False])
+@pytest.mark.parametrize("settled", [0, 1])
+async def test_a_repeat_asks_for_the_settled_one_of_two_lost_payments(settled, expired):
+    shop, spend = Shop(), MemorySpendStore()
+    client, attempts, both = await lose_two_replies(shop, spend_store=spend)
+    shop.used = {both[settled].id}
+    shop.finalized_at = both[1].expires_at if expired else 0
+
+    result = await client.ainvoke("report", {})
+
+    assert result.body == {"ok": True}
+    # The third signed request repeats the settled payment, and nothing new was signed
+    assert shop.payments[2:] == [both[settled].payment]
+    # An unused payment is closed and its amount returned only after it expires
+    left = [] if expired else [both[1 - settled].id]
+    assert (list(attempts), spend.add(DAY, 0)) == (left, 10_000 if expired else 20_000)
+
+
+async def test_a_repeat_pays_once_more_when_both_lost_payments_expired_unused():
+    shop, spend = Shop(), MemorySpendStore()
+    client, attempts, both = await lose_two_replies(shop, spend_store=spend)
+    shop.finalized_at = both[1].expires_at
+    await client.ainvoke("report", {})
+    assert len(shop.payments) == 3 and len(set(shop.payments)) == 3
+    assert (attempts, spend.add(DAY, 0)) == ({}, 10_000)
 
 
 def test_check_attempt_without_an_rpc_endpoint_is_unknown():

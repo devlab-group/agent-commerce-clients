@@ -112,7 +112,11 @@ recover the result, call `invoke` again with the same wallet, gateway, resource 
 
 Use `rpcUrls` to map each network to a trusted JSON-RPC endpoint. If the chain confirms that the payment expired unused,
 the client releases the reservation for the original UTC day and starts a fresh call that may incur a new charge.
-Otherwise it resends the saved payment, which can settle only once.
+Otherwise it resends the saved payment, which can settle only once. The endpoint must still have the contract state for
+the finalized block, or the payment's status stays `unknown`.
+
+If you restart the client with other `networks` or lower limits, it holds back a saved payment that they no longer allow
+until the payment expires.
 
 On a repeat call, the gateway can return a stored result if redelivery is enabled. If the client resends the payment and
 loses the reply, it throws `GATEWAY_UNREACHABLE`. If the reply arrives without a result, it throws `PAYMENT_UNRESOLVED`.
@@ -133,22 +137,22 @@ import type { Attempt, AttemptStore } from '@devlab.group/agent-commerce-client'
 
 // Keeps open payment attempts in a file, for one process at a time
 export function fileAttemptStore(path: string): AttemptStore {
-  const attempts = new Map<string, Attempt>(existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : []);
-  const save = () => {
-    writeFileSync(`${path}.tmp`, JSON.stringify([...attempts]), { mode: 0o600 });
+  let attempts = new Map<string, Attempt>(existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : []);
+  // Write the file first to leave memory unchanged if that fails
+  const save = (next: Map<string, Attempt>) => {
+    writeFileSync(`${path}.tmp`, JSON.stringify([...next]), { mode: 0o600 });
     renameSync(`${path}.tmp`, path);
+    attempts = next;
   };
   return {
     get: (id) => attempts.get(id),
     values: () => attempts.values(),
-    set: (id, attempt) => {
-      attempts.set(id, attempt);
-      save();
-    },
+    set: (id, attempt) => save(new Map(attempts).set(id, attempt)),
     delete: (id) => {
-      const open = attempts.delete(id);
-      save();
-      return open;
+      const next = new Map(attempts);
+      if (!next.delete(id)) return false;
+      save(next);
+      return true;
     },
   };
 }
@@ -169,15 +173,15 @@ wrapper uses this flag to configure its approval mechanism.
 `attemptId` identifies it. The message starts with the code and omits secrets, backend bodies and headers. The client
 includes a gateway code or x402 failure reason only if it's a single token such as `INPUT_INVALID` or `invalid_payload`.
 
-| Code                  | When                                                                                                                                   |
-| --------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
-| `INPUT_INVALID`       | The client couldn't encode the input as JSON. It sent no request.                                                                      |
-| `LIMIT_EXCEEDED`      | The price is above the per-call limit or the remaining daily allowance                                                                 |
-| `NETWORK_NOT_ALLOWED` | The gateway offered no `exact` USDC payment on an allowed network that is valid for at most an hour                                    |
-| `PAYMENT_FAILED`      | The gateway refused the signed payment, or could not confirm settlement; the message then says the payment may still complete on chain |
-| `PAYMENT_UNRESOLVED`  | The client resent a saved payment but couldn't retrieve the result. It didn't sign a new payment.                                      |
-| `BACKEND_ERROR`       | Other HTTP errors, redirects or an initial `402` with an unreadable or missing x402 challenge. The error includes the HTTP status.     |
-| `GATEWAY_UNREACHABLE` | The client couldn't reach the gateway, or couldn't read the full response within 60 seconds and 10 MiB.                                |
+| Code                  | When                                                                                                                                                                    |
+| --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `INPUT_INVALID`       | The client couldn't encode the input as JSON. It sent no request.                                                                                                       |
+| `LIMIT_EXCEEDED`      | The price is above the per-call limit or the remaining daily allowance                                                                                                  |
+| `NETWORK_NOT_ALLOWED` | The gateway offered no `exact` USDC payment on an allowed network that is valid for at most an hour                                                                     |
+| `PAYMENT_FAILED`      | The gateway refused the signed payment, or could not confirm settlement; the message then says the payment may still complete on chain                                  |
+| `PAYMENT_UNRESOLVED`  | The client resent a saved payment but couldn't retrieve the result, or held it back because it is outside the current networks or limits. It didn't sign a new payment. |
+| `BACKEND_ERROR`       | Other HTTP errors, redirects or an initial `402` with an unreadable or missing x402 challenge. The error includes the HTTP status.                                      |
+| `GATEWAY_UNREACHABLE` | The client couldn't reach the gateway, or couldn't read the full response within 60 seconds and 10 MiB.                                                                 |
 
 If a signed request fails with `BACKEND_ERROR` or `GATEWAY_UNREACHABLE`, the message warns that the client may have sent
 the payment and suggests repeating the call. If `PAYMENT-RESPONSE` confirms settlement, `BACKEND_ERROR` says the payment

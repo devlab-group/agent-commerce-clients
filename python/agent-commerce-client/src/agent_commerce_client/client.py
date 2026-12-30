@@ -561,11 +561,14 @@ class AgentCommerceClient:
         except (TypeError, ValueError, RecursionError):
             raise AgentCommerceError("INPUT_INVALID", "Input is not valid JSON data; nothing was sent") from None
 
-        attempt = self._find_open(call)
-        if attempt:
-            status = await self._check(attempt)
-            if status != "unpaid":
-                return self._repeat(attempt, status, await self._send("POST", url, body, attempt=attempt))
+        # Parallel identical calls can leave several open attempts
+        checked = [(attempt, await self._check(attempt)) for attempt in self._find_open(call)]
+        kept = [(attempt, status) for attempt, status in checked if status != "unpaid"]
+        if kept:
+            # Prefer a payment the chain already used, because resending another one could complete a second purchase
+            attempt, status = min(kept, key=lambda pair: pair[1] != "paid")
+            self._allow_resend(attempt, status)
+            return self._repeat(attempt, status, await self._send("POST", url, body, attempt=attempt))
 
         payment = _Payment(self, resource, call)
         try:
@@ -634,13 +637,28 @@ class AgentCommerceClient:
         attempt = self._attempts.get(attempt_id)
         return await self._check(attempt) if attempt else None
 
-    def _find_open(self, call: str) -> Attempt | None:
-        # Look for an earlier payment that matches this call and can be resent
+    def _find_open(self, call: str) -> list[Attempt]:
+        # Look for earlier payments that match this call and can be resent
         try:
             attempts = list(self._attempts.values())
         except Exception:  # noqa: BLE001 - a custom store can raise anything
             raise AgentCommerceError("PAYMENT_FAILED", "Payment attempts could not be read; nothing was sent") from None
-        return next((a for a in attempts if a.call == call and a.id not in self._awaited), None)
+        return [a for a in attempts if a.call == call and a.id not in self._awaited]
+
+    def _allow_resend(self, attempt: Attempt, status: AttemptStatus) -> None:
+        """Hold back a payment that could still settle if the current settings would not allow it"""
+        limit = min(self._max_per_call, self._max_per_day)
+        if attempt.network in self._networks and attempt.amount <= limit:
+            return
+        # A used or expired payment cannot charge the buyer, and the gateway may still have its result
+        if status == "paid" or time.time() >= attempt.expires_at:
+            return
+        raise AgentCommerceError(
+            "PAYMENT_UNRESOLVED",
+            "The earlier payment for this call is outside the current networks or limits; nothing was sent, "
+            "repeat the call after the payment expires",
+            attempt_id=attempt.id,
+        )
 
     def _repeat(self, attempt: Attempt, status: AttemptStatus, response: httpx.Response) -> InvokeResult:
         """Handle the reply to a saved payment without signing a new one"""
@@ -648,8 +666,8 @@ class AgentCommerceClient:
         if response.is_success and settled is not False:
             self._close(attempt)
             return self._finish(response, attempt)
-        # Treat a 4xx as a refusal unless it is 429 or includes Retry-After
-        refused = response.is_client_error and response.status_code != 429 and "retry-after" not in response.headers
+        # ACG refuses a saved payment with 402 or 409; another status can come from a proxy and says nothing about it
+        refused = response.status_code in (402, 409) and "retry-after" not in response.headers
         paid = settled is True or (refused and status == "paid")
         # Without an RPC URL, warn once if the gateway refuses an expired payment, then close the attempt
         lost = refused and attempt.network not in self._rpc_urls and time.time() >= attempt.expires_at
@@ -690,20 +708,26 @@ class AgentCommerceClient:
             body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}).encode()
             return (await self._send("POST", url, body)).json()["result"]
 
+        async def nonce_used(block: str) -> bool:
+            data = _AUTHORIZATION_STATE + attempt.payer[2:].lower().rjust(64, "0") + attempt.id[2:]
+            used = await rpc("eth_call", {"to": attempt.asset, "data": data}, block)
+            if not re.fullmatch(r"0x0{63}[01]", used):
+                raise ValueError("unexpected contract answer")
+            return used.endswith("1")
+
         try:
             if int(await rpc("eth_chainId"), 16) != int(attempt.network.split(":")[1]):
                 return "unknown"
-            # Read the finalized block first so the nonce check uses that block or a newer one
-            finalized_at = int((await rpc("eth_getBlockByNumber", "finalized", False))["timestamp"], 16)
-            data = _AUTHORIZATION_STATE + attempt.payer[2:].lower().rjust(64, "0") + attempt.id[2:]
-            used = await rpc("eth_call", {"to": attempt.asset, "data": data}, "latest")
-            if not re.fullmatch(r"0x0{63}[01]", used):
-                return "unknown"
+            finalized = await rpc("eth_getBlockByNumber", "finalized", False)
+            if await nonce_used("latest"):
+                return "paid"
+            if int(finalized["timestamp"], 16) < attempt.expires_at:
+                return "pending"
+            # Another node may have answered `latest` from an older block. Only the state of the finalized block
+            # proves that the payment expired unused.
+            return "paid" if await nonce_used(hex(int(finalized["number"], 16))) else "unpaid"
         except (AgentCommerceError, ValueError, KeyError, TypeError):
             return "unknown"
-        if used.endswith("1"):
-            return "paid"
-        return "unpaid" if finalized_at >= attempt.expires_at else "pending"
 
     async def _send(
         self,

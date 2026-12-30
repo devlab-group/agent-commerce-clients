@@ -400,15 +400,20 @@ export function createAgentCommerceClient(options: AgentCommerceOptions): AgentC
       const reply = await send(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body });
       return JSON.parse(reply.text).result;
     };
+    const nonceUsed = async (block: string) => {
+      const data = `${AUTHORIZATION_STATE}${payer.slice(2).toLowerCase().padStart(64, '0')}${id.slice(2)}`;
+      const used = await rpc('eth_call', { to: asset, data }, block);
+      if (!/^0x0{63}[01]$/.test(used)) throw new TypeError('unexpected contract answer');
+      return used.endsWith('1');
+    };
     try {
       if (BigInt(await rpc('eth_chainId')) !== BigInt(network.split(':')[1]!)) return 'unknown';
-      // Read the finalized block first so the nonce check uses that block or a newer one
-      const finalizedAt = BigInt((await rpc('eth_getBlockByNumber', 'finalized', false)).timestamp);
-      const data = `${AUTHORIZATION_STATE}${payer.slice(2).toLowerCase().padStart(64, '0')}${id.slice(2)}`;
-      const used = await rpc('eth_call', { to: asset, data }, 'latest');
-      if (!/^0x0{63}[01]$/.test(used)) return 'unknown';
-      if (used.endsWith('1')) return 'paid';
-      return finalizedAt >= expiresAt ? 'unpaid' : 'pending';
+      const finalized = await rpc('eth_getBlockByNumber', 'finalized', false);
+      if (await nonceUsed('latest')) return 'paid';
+      if (BigInt(finalized.timestamp) < expiresAt) return 'pending';
+      // Another node may have answered `latest` from an older block. Only the state of the finalized block
+      // proves that the payment expired unused.
+      return (await nonceUsed(`0x${BigInt(finalized.number).toString(16)}`)) ? 'paid' : 'unpaid';
     } catch {
       return 'unknown';
     }
@@ -500,13 +505,27 @@ export function createAgentCommerceClient(options: AgentCommerceOptions): AgentC
     return { status: reply.status, body: parse(reply), payment, redelivered };
   }
 
-  // Look for an earlier payment that matches this call and can be resent
-  async function findOpen(call: string): Promise<Attempt | undefined> {
+  // Look for earlier payments that match this call and can be resent
+  async function findOpen(call: string): Promise<Attempt[]> {
     try {
-      return [...(await attempts.values())].find((attempt) => attempt.call === call && !awaited.has(attempt.id));
+      return [...(await attempts.values())].filter((attempt) => attempt.call === call && !awaited.has(attempt.id));
     } catch {
       throw new AgentCommerceError('PAYMENT_FAILED', 'Payment attempts could not be read; nothing was sent');
     }
+  }
+
+  // Hold back a payment that could still settle if the current settings would not allow it
+  function allowResend(attempt: Attempt, status: AttemptStatus) {
+    const amount = BigInt(attempt.amount);
+    if (networks.includes(attempt.network) && amount <= maxPerCall && amount <= maxPerDay) return;
+    // A used or expired payment cannot charge the buyer, and the gateway may still have its result
+    if (status === 'paid' || Date.now() / 1000 >= attempt.expiresAt) return;
+    throw new AgentCommerceError(
+      'PAYMENT_UNRESOLVED',
+      'The earlier payment for this call is outside the current networks or limits; nothing was sent, repeat the call after the payment expires',
+      undefined,
+      attempt.id,
+    );
   }
 
   // Handle the reply to a saved payment without signing a new one
@@ -516,8 +535,8 @@ export function createAgentCommerceClient(options: AgentCommerceOptions): AgentC
       await close(attempt);
       return finish(reply, attempt);
     }
-    // Treat a 4xx as a refusal unless it is 429 or includes Retry-After
-    const refused = reply.status >= 400 && reply.status < 500 && reply.status !== 429 && !reply.headers.has('retry-after');
+    // ACG refuses a saved payment with 402 or 409; another status can come from a proxy and says nothing about it
+    const refused = (reply.status === 402 || reply.status === 409) && !reply.headers.has('retry-after');
     const paid = settled === true || (refused && status === 'paid');
     // Without an RPC URL, warn once if the gateway refuses an expired payment, then close the attempt
     const lost = refused && !rpcUrls.has(attempt.network) && Date.now() / 1000 >= attempt.expiresAt;
@@ -591,10 +610,17 @@ export function createAgentCommerceClient(options: AgentCommerceOptions): AgentC
         return send(url, { method: 'POST', headers: { ...headers, ...payment }, body }, attempt);
       };
 
-      const open = await findOpen(call);
+      // Parallel identical calls can leave several open attempts
+      const kept: { attempt: Attempt; status: AttemptStatus }[] = [];
+      for (const attempt of await findOpen(call)) {
+        const status = await check(attempt);
+        if (status !== 'unpaid') kept.push({ attempt, status });
+      }
+      // Prefer a payment the chain already used, because resending another one could complete a second purchase
+      const open = kept.find(({ status }) => status === 'paid') ?? kept[0];
       if (open) {
-        const status = await check(open);
-        if (status !== 'unpaid') return repeat(open, status, await post(open));
+        allowResend(open.attempt, open.status);
+        return repeat(open.attempt, open.status, await post(open.attempt));
       }
 
       const first = await post();

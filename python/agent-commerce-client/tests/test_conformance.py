@@ -165,6 +165,7 @@ def test_invocation(scenario, path, monkeypatch):
 
 START = 1_767_268_800
 RPC = "https://rpc.example.com"
+FINALIZED = "0x64"
 
 
 def rpc_result(chain, request, payment):
@@ -174,12 +175,20 @@ def rpc_result(chain, request, payment):
     question = json.loads(request.content)
     authorization = payment["payload"]["authorization"]
     data = "0xe94a0102" + authorization["from"][2:].lower().rjust(64, "0") + authorization["nonce"][2:]
+    finalized = {"number": FINALIZED, "timestamp": hex(START + chain.get("finalizedAfter", 0))}
+    block = question["params"][-1] if question["method"] == "eth_call" else None
+    assert block in (None, "latest", FINALIZED)
+    used = chain.get("used", False)
+    if block == FINALIZED:
+        used = chain.get("usedAtFinalized", used)
+    if used is None:
+        return httpx.Response(200, json={"jsonrpc": "2.0", "id": 1, "error": {"code": -32000, "message": "no state"}})
     params, result = {
         "eth_chainId": ([], hex(chain.get("chainId", 84532))),
-        "eth_getBlockByNumber": (["finalized", False], {"timestamp": hex(START + chain.get("finalizedAfter", 0))}),
+        "eth_getBlockByNumber": (["finalized", False], finalized),
         "eth_call": (
-            [{"to": payment["accepted"]["asset"], "data": data}, "latest"],
-            "0x" + str(int(chain.get("used", False))).rjust(64, "0"),
+            [{"to": payment["accepted"]["asset"], "data": data}, block],
+            "0x" + str(int(used)).rjust(64, "0"),
         ),
     }[question["method"]]
     assert question["params"] == params
@@ -199,15 +208,19 @@ def test_attempts(scenario, path, monkeypatch):
     monkeypatch.setattr(core, "_today", lambda: DAY)
     store, attempts, now = MemorySpendStore(), {}, START
     monkeypatch.setattr(time, "time", lambda: now)
-    client = AgentCommerceClient(
-        **build_config(
-            scenario["config"], spend_store=store, attempt_store=attempts, transport=httpx.MockTransport(handler)
-        )
-    )
+
+    def start(changes):
+        config = {**scenario["config"], **changes}
+        shared = {"spend_store": store, "attempt_store": attempts, "transport": httpx.MockTransport(handler)}
+        return AgentCommerceClient(**build_config(config, **shared))
+
+    client = start({})
     for step in scenario["steps"]:
         expect = step["expect"]
         assert set(expect) <= STEP_KEYS
-        assert set(step) <= {"after", "call", "rpc", "responses", "expect"}
+        assert set(step) <= {"after", "config", "call", "rpc", "responses", "expect"}
+        if "config" in step:
+            client = start(step["config"])
         now += step.get("after", 0)
         gateway, chain = Gateway(step["responses"]), step.get("rpc")
 
@@ -231,8 +244,9 @@ def test_attempts(scenario, path, monkeypatch):
 
         assert len(gateway.requests) == expect["requests"]
         assert len(gateway.signatures) == expect["signatures"]
-        header = gateway.signatures[0].headers["payment-signature"]
-        assert (header == sent) == (expect["payment"] == "same")
-        sent = header
+        if gateway.signatures:
+            header = gateway.signatures[0].headers["payment-signature"]
+            assert (header == sent) == (expect["payment"] == "same")
+            sent = header
         assert len(attempts) == expect["openAttempts"]
         assert store.add(DAY, 0) == micro(expect["spentAfter"])

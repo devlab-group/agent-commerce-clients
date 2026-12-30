@@ -118,7 +118,11 @@ recover the result, call `invoke` again with the same wallet, gateway, resource 
 
 Set `rpc_urls` to a mapping of networks to trusted endpoints, such as `{"eip155:84532": "https://sepolia.base.org"}`. If
 the chain confirms that the payment expired unused, the client releases the reservation for the original UTC day and
-starts a fresh call that may incur a new charge. Otherwise it resends the saved payment, which can settle only once.
+starts a fresh call that may incur a new charge. Otherwise it resends the saved payment, which can settle only once. The
+endpoint must still have the contract state for the finalized block, or the payment's status stays `unknown`.
+
+If you restart the client with other `networks` or lower limits, it holds back a saved payment that they no longer allow
+until the payment expires.
 
 On a repeat call, the gateway can return a stored result if redelivery is enabled. If the client resends the payment and
 loses the reply, it raises `GATEWAY_UNREACHABLE`. If the reply arrives without a result, it raises `PAYMENT_UNRESOLVED`.
@@ -156,19 +160,21 @@ class FileAttempts(dict):
 
     def __setitem__(self, id: str, attempt: Attempt) -> None:
         with self._lock:
+            self._save({**self, id: attempt})
             super().__setitem__(id, attempt)
-            self._save()
 
     def pop(self, id: str, default: Attempt | None = None) -> Attempt | None:
         with self._lock:
-            attempt = super().pop(id, default)
-            self._save()
-            return attempt
+            if id not in self:
+                return default
+            self._save({key: value for key, value in self.items() if key != id})
+            return super().pop(id)
 
-    def _save(self) -> None:
+    def _save(self, attempts: dict[str, Attempt]) -> None:
+        # Write the file first to leave memory unchanged if that fails
         temporary = os.open(f"{self._path}.tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with open(temporary, "w") as file:
-            json.dump({id: asdict(attempt) for id, attempt in self.items()}, file)
+            json.dump({id: asdict(attempt) for id, attempt in attempts.items()}, file)
         os.replace(f"{self._path}.tmp", self._path)
 ```
 
@@ -195,15 +201,15 @@ payment, `attempt_id` identifies it. Some frameworks show the model only the mes
 Client messages omit keys, headers and backend bodies. They can include a gateway code such as `INPUT_INVALID`, an x402
 reason such as `invalid_payload` or a valid transaction hash if the gateway couldn't confirm settlement.
 
-| Code                  | When                                                                                                                                   |
-| --------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
-| `INPUT_INVALID`       | The client couldn't encode the input as JSON. It sent no request.                                                                      |
-| `LIMIT_EXCEEDED`      | The price is above the per-call limit or the remaining daily allowance                                                                 |
-| `NETWORK_NOT_ALLOWED` | The gateway offered no `exact` USDC payment on an allowed network that is valid for at most an hour                                    |
-| `PAYMENT_FAILED`      | The gateway refused the signed payment, or could not confirm settlement; the message then says the payment may still complete on chain |
-| `PAYMENT_UNRESOLVED`  | The client resent a saved payment but couldn't retrieve the result. It didn't sign a new payment.                                      |
-| `BACKEND_ERROR`       | Other HTTP errors, redirects or an initial `402` with an unreadable or missing x402 challenge. The error includes the HTTP status.     |
-| `GATEWAY_UNREACHABLE` | The client couldn't reach the gateway, or couldn't read the full response within 60 seconds and 10 MiB.                                |
+| Code                  | When                                                                                                                                                                    |
+| --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `INPUT_INVALID`       | The client couldn't encode the input as JSON. It sent no request.                                                                                                       |
+| `LIMIT_EXCEEDED`      | The price is above the per-call limit or the remaining daily allowance                                                                                                  |
+| `NETWORK_NOT_ALLOWED` | The gateway offered no `exact` USDC payment on an allowed network that is valid for at most an hour                                                                     |
+| `PAYMENT_FAILED`      | The gateway refused the signed payment, or could not confirm settlement; the message then says the payment may still complete on chain                                  |
+| `PAYMENT_UNRESOLVED`  | The client resent a saved payment but couldn't retrieve the result, or held it back because it is outside the current networks or limits. It didn't sign a new payment. |
+| `BACKEND_ERROR`       | Other HTTP errors, redirects or an initial `402` with an unreadable or missing x402 challenge. The error includes the HTTP status.                                      |
+| `GATEWAY_UNREACHABLE` | The client couldn't reach the gateway, or couldn't read the full response within 60 seconds and 10 MiB.                                                                 |
 
 If a signed request fails with `BACKEND_ERROR` or `GATEWAY_UNREACHABLE`, the message warns that the client may have sent
 the payment and suggests repeating the call. If `PAYMENT-RESPONSE` confirms settlement, `BACKEND_ERROR` says the payment
