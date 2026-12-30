@@ -1561,7 +1561,8 @@
               "body": {
                 "ok": true
               },
-              "payment": "payment-response.json"
+              "payment": "payment-response.json",
+              "redelivered": true
             },
             "openAttempts": 0,
             "spentAfter": "0.01"
@@ -1673,7 +1674,8 @@
               "body": {
                 "ok": true
               },
-              "payment": "payment-response.json"
+              "payment": "payment-response.json",
+              "redelivered": true
             },
             "openAttempts": 0,
             "spentAfter": "0.01"
@@ -1907,7 +1909,8 @@
               "body": {
                 "ok": true
               },
-              "payment": "payment-response.json"
+              "payment": "payment-response.json",
+              "redelivered": true
             },
             "openAttempts": 0,
             "spentAfter": "0.01"
@@ -1986,7 +1989,8 @@
               "body": {
                 "ok": true
               },
-              "payment": "payment-response.json"
+              "payment": "payment-response.json",
+              "redelivered": true
             },
             "openAttempts": 0,
             "spentAfter": "0.01"
@@ -2258,7 +2262,8 @@
               "body": {
                 "ok": true
               },
-              "payment": "payment-response.json"
+              "payment": "payment-response.json",
+              "redelivered": true
             },
             "openAttempts": 0,
             "spentAfter": "0.01"
@@ -2985,7 +2990,8 @@
               "body": {
                 "ok": true
               },
-              "payment": "payment-response.json"
+              "payment": "payment-response.json",
+              "redelivered": true
             },
             "openAttempts": 0,
             "spentAfter": "0.01"

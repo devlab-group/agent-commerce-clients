@@ -86,7 +86,7 @@ async def test_construction_errors_surface_from_the_core():
 async def test_free_tool_returns_the_result_and_a_failing_tool_returns_text():
     tools = {t.name: t for t in await make_tools(Gateway())}
     contents = await tools["weather_basic"].invoke(arguments={"city": "Berlin"})
-    assert json.loads(contents[0].text) == {"status": 200, "body": {"ok": True}, "payment": None}
+    assert json.loads(contents[0].text) == {"status": 200, "body": {"ok": True}, "payment": None, "redelivered": False}
     # An exception text would be hidden from the model by default; this one is returned
     contents = await tools["report"].invoke(arguments={})
     assert contents[0].text.startswith("Error: LIMIT_EXCEEDED")

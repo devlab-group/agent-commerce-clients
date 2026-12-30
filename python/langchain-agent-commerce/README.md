@@ -44,8 +44,9 @@ Choose a chat model with LangChain tool-calling support. This example runs paid 
 
 Each tool is a `StructuredTool` named after the resource id. Its description comes from the gateway and ends with the
 price (`Costs 0.01 USDC per call.`, `Free.` or `Paid.`), and its argument schema is the resource's JSON Schema. A tool
-returns `{"status": ..., "body": ..., "payment": ...}`, where `payment` is the decoded `PAYMENT-RESPONSE` (network,
-transaction hash, payer) or `None` for a free call.
+returns `{"status": ..., "body": ..., "payment": ..., "redelivered": ...}`, where `payment` is the decoded
+`PAYMENT-RESPONSE` (network, transaction hash, payer) or `None` for a free call. `redelivered` is `True` if the gateway
+returned the stored response of an earlier call.
 
 ## Human approval
 

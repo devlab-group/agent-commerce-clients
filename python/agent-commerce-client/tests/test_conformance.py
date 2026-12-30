@@ -134,6 +134,7 @@ def test_invocation(scenario, path, monkeypatch):
         result = call(path, client, "invoke", invoked["resource"], invoked["input"])
         assert result.status == expect["result"]["status"]
         assert result.body == expect["result"]["body"]
+        assert result.redelivered is False
         payment = expect["result"]["payment"]
         assert result.payment == (None if payment is None else fixture(payment))
 
@@ -226,6 +227,7 @@ def test_attempts(scenario, path, monkeypatch):
             expected = expect["result"]
             assert (result.status, result.body) == (expected["status"], expected["body"])
             assert result.payment == fixture(expected["payment"])
+            assert result.redelivered is expected.get("redelivered", False)
 
         assert len(gateway.requests) == expect["requests"]
         assert len(gateway.signatures) == expect["signatures"]

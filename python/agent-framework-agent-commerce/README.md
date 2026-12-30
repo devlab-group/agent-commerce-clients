@@ -61,8 +61,9 @@ asyncio.run(main())
 Each tool is a `FunctionTool` named after the resource id. The package passes the gateway's JSON Schema to `input_model`
 when constructing the tool. Its description includes the resource description and pricing information
 (`Costs 0.01 USDC per call.`, `Free.` or `Paid.`). Its input schema is the resource's JSON Schema. A tool returns
-`{"status": ..., "body": ..., "payment": ...}`, where `payment` is the decoded `PAYMENT-RESPONSE` (network, transaction
-hash, payer) or `None` for a free call.
+`{"status": ..., "body": ..., "payment": ..., "redelivered": ...}`, where `payment` is the decoded `PAYMENT-RESPONSE`
+(network, transaction hash, payer) or `None` for a free call. `redelivered` is `True` if the gateway returned the stored
+response of an earlier call.
 
 ## Human approval
 

@@ -45,8 +45,9 @@ try {
 `BUYER_PRIVATE_KEY` is read by your application. Pass the resulting account object to the client; raw private keys are
 rejected. Use a dedicated wallet that holds little more than the daily limit.
 
-`invoke` returns `{ status, body, payment }`: the HTTP status, response body and decoded `PAYMENT-RESPONSE` header
-(network, transaction hash, payer). The body is parsed when its `Content-Type` contains `json` and parsing succeeds;
+`invoke` returns `{ status, body, payment, redelivered }`: the HTTP status, response body and decoded `PAYMENT-RESPONSE`
+header (network, transaction hash, payer). `redelivered` is `true` if the gateway returned the stored response of an
+earlier call, which can be old. The body is parsed when its `Content-Type` contains `json` and parsing succeeds;
 otherwise it remains text. `payment` is `null` when the response has no valid payment header, as with a free call.
 
 ## Options

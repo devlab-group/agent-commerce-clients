@@ -135,7 +135,7 @@ describe('conformance: invocations', () => {
       } else {
         const result = await outcome;
         const { status, body, payment } = scenario.expect.result;
-        expect(result).toEqual({ status, body, payment: payment === null ? null : fixture(payment) });
+        expect(result).toEqual({ status, body, payment: payment === null ? null : fixture(payment), redelivered: false });
       }
 
       expect(mock.state.overrun).toBe(false);
@@ -211,7 +211,7 @@ describe('conformance: attempts', () => {
           if (expected.error.attemptId) expect(attempts.has(attemptId!)).toBe(true);
           else expect(attemptId).toBeUndefined();
         } else {
-          expect(await outcome).toEqual({ ...expected.result, payment: fixture(expected.result.payment) });
+          expect(await outcome).toEqual({ redelivered: false, ...expected.result, payment: fixture(expected.result.payment) });
         }
 
         expect(mock.state.overrun).toBe(false);

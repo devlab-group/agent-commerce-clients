@@ -452,20 +452,20 @@ describe('requests', () => {
   it('returns a non-JSON body as text', async () => {
     const fetch = async () => new Response('hello', { status: 200, headers: { 'content-type': 'text/plain' } });
     const result = await client({ fetch: fetch as typeof globalThis.fetch }).invoke('report', {});
-    expect(result).toEqual({ status: 200, body: 'hello', payment: null });
+    expect(result).toEqual({ status: 200, body: 'hello', payment: null, redelivered: false });
   });
 
   it('returns a body that claims to be JSON but is not as text', async () => {
     const fetch = async () => new Response('{broken', { status: 200, headers: { 'content-type': 'application/json' } });
     const result = await client({ fetch: fetch as typeof globalThis.fetch }).invoke('report', {});
-    expect(result).toEqual({ status: 200, body: '{broken', payment: null });
+    expect(result).toEqual({ status: 200, body: '{broken', payment: null, redelivered: false });
   });
 
   it('returns the result with no payment when PAYMENT-RESPONSE cannot be decoded', async () => {
     const fetch = async () =>
       new Response('{}', { status: 200, headers: { 'content-type': 'application/json', 'PAYMENT-RESPONSE': '!!not base64!!' } });
     const result = await client({ fetch: fetch as typeof globalThis.fetch }).invoke('report', {});
-    expect(result).toEqual({ status: 200, body: {}, payment: null });
+    expect(result).toEqual({ status: 200, body: {}, payment: null, redelivered: false });
   });
 
   const MIB = 1024 * 1024;

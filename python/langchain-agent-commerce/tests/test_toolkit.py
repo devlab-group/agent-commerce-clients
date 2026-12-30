@@ -136,7 +136,7 @@ async def test_agent_runs_async_tools():
     agent = agent_of(make_toolkit(Gateway()), [tool_call("weather_basic")])
     result = await agent.ainvoke({"messages": [("user", "weather")]})
     message = next(m for m in result["messages"] if isinstance(m, ToolMessage))
-    assert json.loads(message.content) == {"status": 200, "body": {"ok": True}, "payment": None}
+    assert json.loads(message.content) == {"status": 200, "body": {"ok": True}, "payment": None, "redelivered": False}
 
 
 @pytest.mark.parametrize(
@@ -177,14 +177,14 @@ def tools_of(gateway, **overrides):
 def test_arguments_reach_the_gateway_as_the_json_body_on_the_sync_path():
     gateway = Gateway()
     result = tools_of(gateway)["weather_basic"].invoke({"city": "Berlin"})
-    assert result == {"status": 200, "body": {"ok": True}, "payment": None}
+    assert result == {"status": 200, "body": {"ok": True}, "payment": None, "redelivered": False}
     assert [json.loads(r.content) for r in gateway.invocations()] == [{"city": "Berlin"}]
 
 
 async def test_arguments_reach_the_gateway_as_the_json_body_on_the_async_path():
     gateway = Gateway()
     result = await tools_of(gateway)["weather_basic"].ainvoke({"city": "Berlin"})
-    assert result == {"status": 200, "body": {"ok": True}, "payment": None}
+    assert result == {"status": 200, "body": {"ok": True}, "payment": None, "redelivered": False}
     assert [json.loads(r.content) for r in gateway.invocations()] == [{"city": "Berlin"}]
 
 

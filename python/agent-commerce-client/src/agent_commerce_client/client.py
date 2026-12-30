@@ -104,6 +104,8 @@ class InvokeResult:
     status: int
     body: Any
     payment: dict[str, Any] | None
+    redelivered: bool = False
+    """True if the gateway returned the stored response of an earlier call"""
 
 
 @dataclass(frozen=True)
@@ -607,7 +609,8 @@ class AgentCommerceClient:
                     body = response.json()
                 except ValueError:
                     pass
-            return InvokeResult(status, body, _header(response, "PAYMENT-RESPONSE"))
+            redelivered = response.headers.get("idempotent-replayed") == "true"
+            return InvokeResult(status, body, _header(response, "PAYMENT-RESPONSE"), redelivered)
         if attempt is None:
             raise _backend_error(response)
         if settled.get("success") is not True:

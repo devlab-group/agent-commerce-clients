@@ -119,6 +119,8 @@ export interface InvokeResult {
   status: number;
   body: unknown;
   payment: Payment | null;
+  /** True if the gateway returned the stored response of an earlier call */
+  redelivered: boolean;
 }
 
 export interface AgentCommerceClient {
@@ -494,7 +496,8 @@ export function createAgentCommerceClient(options: AgentCommerceOptions): AgentC
       if (payment?.success === true) throw backendError(reply, `; the payment was settled${detail(tx)}`);
       throw backendError(reply, MAYBE_SENT, attempt.id);
     }
-    return { status: reply.status, body: parse(reply), payment };
+    const redelivered = reply.headers.get('idempotent-replayed') === 'true';
+    return { status: reply.status, body: parse(reply), payment, redelivered };
   }
 
   // Look for an earlier payment that matches this call and can be resent

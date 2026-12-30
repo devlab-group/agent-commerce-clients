@@ -44,6 +44,8 @@ except AgentCommerceError as error:
     print(error.code, error.message, error.status)
 ```
 
+`result.redelivered` is `True` if the gateway returned the stored response of an earlier call, which can be old.
+
 Use `await client.alist_tools()` and `await client.ainvoke(...)` for async calls. The sync methods call the same
 implementation and can also run while an event loop is active.
 

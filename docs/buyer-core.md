@@ -102,10 +102,11 @@ Each HTTP request has its own 60-second timeout, including the time to read the 
 between requests and doesn't count toward either timeout. The core stops reading a response after 10 MiB, counted after
 decompression.
 
-A successful `2xx` response returns `{ status, body, payment }`: the HTTP status, the body and the decoded
-`PAYMENT-RESPONSE` header. The body is parsed as JSON when its `Content-Type` contains `json` and parsing succeeds;
-otherwise it remains text. `payment` carries the network, transaction hash and payer, or is `null` when the response has
-no valid payment header, as with a free call.
+A successful `2xx` response returns `{ status, body, payment, redelivered }`: the HTTP status, the body, the decoded
+`PAYMENT-RESPONSE` header and whether the gateway marked the response as stored (`Idempotent-Replayed: true`). The body
+is parsed as JSON when its `Content-Type` contains `json` and parsing succeeds; otherwise it remains text. `payment`
+carries the network, transaction hash and payer, or is `null` when the response has no valid payment header, as with a
+free call.
 
 ## Payment attempts
 
@@ -124,7 +125,7 @@ Otherwise the core resends the saved `PAYMENT-SIGNATURE` without reserving more 
 never reached the gateway. The token contract accepts the same nonce only once. To retrieve a previous result, the
 resource must have
 [`idempotency.redelivery`](https://github.com/devlab-group/agent-commerce/blob/master/docs/configuration.md) enabled and
-ACG must still have the response.
+ACG must still have the response. That response can be old: check `redelivered` if the age of the data matters.
 
 | Response to the saved payment                                                        | What the core does                                                                    |
 | ------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------- |

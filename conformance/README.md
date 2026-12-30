@@ -60,8 +60,8 @@ key that signs offline and must never be funded.
   - `expect.signedOffer`: fields of the decoded `PAYMENT-SIGNATURE` payload's `accepted` offer.
   - `expect.paymentIdentifier`: whether the payment adds an `id` of 16 to 128 characters (`A-Z`, `a-z`, `0-9`, `_`, `-`)
     to the `payment-identifier` extension. In both cases the rest of the extension must equal the challenge's.
-  - `expect.result`: `{ status, body, payment }`; `payment` is a fixture name whose JSON must equal the decoded
-    `PAYMENT-RESPONSE`, or `null`.
+  - `expect.result`: `{ status, body, payment, redelivered? }`; `payment` is a fixture name whose JSON must equal the
+    decoded `PAYMENT-RESPONSE`, or `null`. `redelivered` defaults to `false`.
   - `expect.error`: `{ code, status?, messageContains?, messageExcludes? }`. The error message must start with
     `<code>: `, contain each string of `messageContains` and none of `messageExcludes`.
   - `expect.spentAfter`: USDC counted for the day after the call, compared as a decimal value (`"1"` equals `"1.00"`).
