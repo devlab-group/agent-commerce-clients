@@ -1,6 +1,6 @@
 {
   "name": "@devlab.group/agent-commerce-ai-sdk",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "Vercel AI SDK tools that call and pay for resources behind an Agent Commerce Gateway with x402, within spending limits",
   "keywords": [
     "ai-sdk",
@@ -42,7 +42,7 @@
     "prepublishOnly": "npm run build"
   },
   "dependencies": {
-    "@devlab.group/agent-commerce-client": "^0.1.0"
+    "@devlab.group/agent-commerce-client": "^0.2.0"
   },
   "peerDependencies": {
     "ai": "^7.0.0"

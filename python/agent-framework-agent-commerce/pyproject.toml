@@ -4,14 +4,14 @@ build-backend = "hatchling.build"
 
 [project]
 name = "agent-framework-agent-commerce"
-version = "0.1.1"
+version = "0.2.0"
 description = "Tools that let agents call and pay for API endpoints behind a self-hosted Agent Commerce Gateway with x402, within set spending limits."
 readme = "README.md"
 license = "Apache-2.0"
 requires-python = ">=3.11"
 keywords = ["microsoft-agent-framework", "x402", "agents", "payments", "api"]
 dependencies = [
-    "agent-commerce-client>=0.1.0,<0.2",
+    "agent-commerce-client>=0.2.0,<0.3",
     "agent-framework-core>=1.26.0,<2",
 ]
 
