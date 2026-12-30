@@ -23,6 +23,8 @@ recorded from 2.15.0 with the same setup:
 | `payment-required-mixed-asset.json`         | Derived: a non-USDC offer placed before the USDC one, same network              |
 | `payment-required-upto.json`                | Derived: the offer with scheme `upto` instead of `exact`                        |
 | `payment-required-permit2.json`             | Derived: the offer with `assetTransferMethod: permit2`                          |
+| `payment-required-long-lived.json`          | Derived: the offer valid for 3601 seconds                                       |
+| `payment-required-mixed-validity.json`      | Derived: an offer valid for 3601 seconds placed before one valid for 3600       |
 | `payment-required-identifier.json`          | Recorded: a resource with `redelivery.required: true`                           |
 | `payment-required-identifier-optional.json` | Recorded: the same resource with `redelivery.required: false`                   |
 | `payment-required-mpp-first-body.json`      | Recorded 402 body of a resource with `payments: [mpp, x402]`                    |
@@ -48,9 +50,10 @@ key that signs offline and must never be funded.
   naming the id; `expect.error` specifies an error code and status.
 - `invocations[]`: `call` invokes `resource` with `input`. The mocked `POST {gatewayUrl}/api/resources/{id}/invoke`
   answers with `responses` in order, one per request; a request past the end fails the test. A response has `status`, a
-  JSON `body`, a `bodyFixture` or a raw `text` body (sent with the `content-type` from `headers`), optional raw
-  `headers`, and optional `paymentRequired` and `paymentResponse` fixtures, which the mock base64-encodes into the
-  `PAYMENT-REQUIRED` and `PAYMENT-RESPONSE` headers. `networkError: true` simulates a transport failure.
+  JSON `body`, a `bodyFixture`, a raw `text` body (sent with the `content-type` from `headers`) or a filler body of
+  `textBytes` characters, optional raw `headers`, and optional `paymentRequired` and `paymentResponse` fixtures, which
+  the mock base64-encodes into the `PAYMENT-REQUIRED` and `PAYMENT-RESPONSE` headers. `networkError: true` simulates a
+  transport failure.
   - `spentToday`: USDC already counted for the UTC day of the call, before it runs.
   - `expect.requests`: total invoke requests sent.
   - `expect.signatures`: requests carrying `PAYMENT-SIGNATURE`.
@@ -74,8 +77,8 @@ key that signs offline and must never be funded.
     first payment or a different signature.
   - `expect.error.attemptId` requires an open attempt ID on the error when `true` and no ID when `false`.
   - `expect.openAttempts` counts the attempts left in the store.
-  - Under `expect`, `requests`, `signatures`, `result`, `error` and `spentAfter` follow the rules for `invocations`.
-    The request count excludes RPC calls.
+  - Under `expect`, `requests`, `signatures`, `result`, `error` and `spentAfter` follow the rules for `invocations`. The
+    request count excludes RPC calls.
 
 ## Checklist
 
@@ -84,9 +87,9 @@ key that signs offline and must never be funded.
 3. Rejection when `maxPerCall` is exceeded - `invocations`.
 4. Rejection when the daily limit is exceeded - `invocations`.
 5. Network not in `networks`; mainnet without `allowMainnet`; asset other than the network's USDC; scheme other than
-   `exact`; transfer method other than `eip3009` - `invocations`, `config`.
+   `exact`; transfer method other than `eip3009`; validity over an hour - `invocations`, `config`.
 6. No retries after payment submission and no redirects during invocation or discovery - `invocations`, `discovery`.
 7. Error handling and error codes - `invocations`, `discovery`.
 8. The client adds a payment ID when offered and uses x402 even when MPP comes first - `invocations`.
-9. The client resends a payment while its outcome is unknown and releases the reservation if the payment expires
-   unused on chain - `attempts`.
+9. The client resends a payment while its outcome is unknown and releases the reservation if the payment expires unused
+   on chain - `attempts`.

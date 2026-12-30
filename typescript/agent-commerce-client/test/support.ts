@@ -22,6 +22,8 @@ export interface MockResponse {
   headers?: Record<string, string>;
   // Raw body sent as is, with the content-type from `headers`
   text?: string;
+  // Length of a text body
+  textBytes?: number;
   networkError?: boolean;
 }
 
@@ -32,7 +34,7 @@ export function toResponse(r: MockResponse): Response {
   if (r.paymentRequired) headers['PAYMENT-REQUIRED'] = b64(fixture(r.paymentRequired));
   if (r.challenge) headers['PAYMENT-REQUIRED'] = b64(r.challenge);
   if (r.paymentResponse) headers['PAYMENT-RESPONSE'] = b64(fixture(r.paymentResponse));
-  const raw = r.text ?? (body === undefined ? null : JSON.stringify(body));
+  const raw = r.text ?? (r.textBytes ? 'x'.repeat(r.textBytes) : undefined) ?? (body === undefined ? null : JSON.stringify(body));
   return new Response(raw, { status: r.status ?? 200, headers });
 }
 

@@ -3,6 +3,7 @@
 import asyncio
 import base64
 import copy
+import gzip
 import json
 import logging
 import pickle
@@ -11,6 +12,7 @@ import runpy
 import sys
 import threading
 import time
+import traceback
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -184,10 +186,15 @@ def test_a_token_x402_does_not_know_is_paid_on_an_allowed_network():
 BASE_SEPOLIA_USDC = "0x036CbD53842c5426634e7929541eC2318f3dCF7e"
 
 
-def offer(network="eip155:84532", amount="10000", scheme="exact", asset=BASE_SEPOLIA_USDC, extra=None):
+def offer(network="eip155:84532", amount="10000", scheme="exact", asset=BASE_SEPOLIA_USDC, extra=None, timeout=120):
     return SimpleNamespace(
         selected_requirements=SimpleNamespace(
-            network=network, scheme=scheme, asset=asset, extra=extra, get_amount=lambda: amount
+            network=network,
+            scheme=scheme,
+            asset=asset,
+            extra=extra,
+            max_timeout_seconds=timeout,
+            get_amount=lambda: amount,
         )
     )
 
@@ -208,6 +215,7 @@ def hook_state(**overrides):
         {"extra": {"assetTransferMethod": "permit2"}},
         {"extra": {"assetTransferMethod": "erc7710"}},
         {"extra": {"assetTransferMethod": ""}},
+        {"timeout": 3601},
     ],
 )
 def test_hook_refuses_an_offer_that_is_not_exact_usdc_on_an_allowed_network(bad):
@@ -709,6 +717,38 @@ def test_a_trickled_reply_cannot_outlast_the_request_timeout(monkeypatch):
     assert str(raised.value) == unreachable
 
 
+MIB = 1 << 20
+
+
+def test_a_reply_of_exactly_10_mib_is_returned_whole():
+    result = make(lambda r: httpx.Response(200, content=b"x" * (10 * MIB))).invoke("report")
+    assert result.body == "x" * (10 * MIB)
+
+
+@pytest.mark.parametrize("status", [200, 402, 500])
+def test_an_endless_reply_is_dropped_soon_after_10_mib(status):
+    sent = []
+
+    async def body():
+        # Stop at 64 MiB to fail instead of filling the memory
+        while len(sent) < 64:
+            sent.append(MIB)
+            yield b"x" * MIB
+
+    error = error_of(lambda r: httpx.Response(status, content=body()))
+    assert str(error) == "GATEWAY_UNREACHABLE: Gateway could not be reached"
+    assert len(sent) == 11
+
+
+def test_the_size_limit_counts_a_compressed_reply_after_decoding():
+    def zipped(body):
+        headers = {"Content-Encoding": "gzip", "Content-Type": "application/json"}
+        return lambda r: httpx.Response(200, content=gzip.compress(body), headers=headers)
+
+    assert make(zipped(b'{"ok": true}')).invoke("report").body == {"ok": True}
+    assert error_of(zipped(b" " * (10 * MIB + 1))).code == "GATEWAY_UNREACHABLE"
+
+
 def test_the_request_timeout_does_not_cover_a_slow_signer(monkeypatch):
     monkeypatch.setattr(core, "_TIMEOUT", 0.5)
 
@@ -939,11 +979,25 @@ def test_an_empty_attempt_store_is_used_and_not_replaced():
     assert len(attempts) == 1
 
 
-@pytest.mark.parametrize("url", ["https://", "ws://secret-api-key", "https://rpc.example.com/ secret-api-key", None, 1])
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://",
+        "ws://secret-api-key",
+        "https://rpc.example.com/ secret-api-key",
+        "https://rpc.example.com:99999/secret-api-key",
+        "https://user:secret-api-key@rpc.example.com",
+        "https://secret-api-key@rpc.example.com",
+        "https://user:secret-api-key/x@rpc.example.com",
+        None,
+        1,
+    ],
+)
 def test_an_unusable_rpc_url_is_refused_without_echoing_it(url):
     with pytest.raises(ValueError) as raised:
         make(rpc_urls={"eip155:84532": url})
-    assert "secret-api-key" not in str(raised.value)
+    assert "eip155:84532" in str(raised.value)
+    assert "secret-api-key" not in "".join(traceback.format_exception(raised.value))
 
 
 def test_rpc_urls_must_be_a_mapping():

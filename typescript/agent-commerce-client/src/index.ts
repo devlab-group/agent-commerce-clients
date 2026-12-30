@@ -161,6 +161,10 @@ const NETWORKS = new Map<string, { mainnet: boolean; usdc?: string }>([
   ['eip155:43114', { mainnet: true, usdc: '0xB97EF9Ef8734C71904D8002F8b6Bc66Dd9c48a6E' }],
 ]);
 const TIMEOUT_MS = 60_000;
+// Bytes in one response
+const MAX_BODY = 10 * 1024 * 1024;
+// A lost reply can block the same call until the payment expires, and the gateway chooses that time
+const MAX_VALIDITY_SECONDS = 3600;
 const MAYBE_SENT = '; a payment may have been sent, repeat the call to check';
 // Function selector for the USDC contract's authorizationState(address authorizer, bytes32 nonce)
 const AUTHORIZATION_STATE = '0xe94a0102';
@@ -192,6 +196,18 @@ async function callId(...parts: unknown[]): Promise<string> {
   );
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(sorted));
   return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+async function readBody(response: Response): Promise<string> {
+  const decoder = new TextDecoder();
+  let text = '';
+  let size = 0;
+  for await (const chunk of response.body ?? []) {
+    size += chunk.length;
+    if (size > MAX_BODY) throw new RangeError('response body is too large');
+    text += decoder.decode(chunk, { stream: true });
+  }
+  return text + decoder.decode();
 }
 
 const has = (list: unknown, item: string) => Array.isArray(list) && list.includes(item);
@@ -254,7 +270,12 @@ export function createAgentCommerceClient(options: AgentCommerceOptions): AgentC
   for (const [network, url] of rpcUrls) {
     if (!networks.includes(network)) throw new TypeError('rpcUrls may only list networks that are in networks');
     // Report the network because the RPC URL may contain an API key
-    if (!/^https?:\/\/[^/]/.test(url)) throw new TypeError(`rpcUrls for ${network} must be an http or https URL`);
+    if (!/^https?:\/\/[^/\s]\S*$/.test(url) || !URL.canParse(url)) {
+      throw new TypeError(`rpcUrls for ${network} must be an http or https URL`);
+    }
+    // `fetch` refuses a URL with credentials
+    const { username, password } = new URL(url);
+    if (username || password) throw new TypeError(`rpcUrls for ${network} must not contain a username or password`);
   }
   // Skip attempts awaiting their first reply so parallel calls can pay separately
   const awaited = new Set<string>();
@@ -268,6 +289,8 @@ export function createAgentCommerceClient(options: AgentCommerceOptions): AgentC
       offer.scheme === 'exact' &&
       networks.includes(offer.network) &&
       (offer.extra?.assetTransferMethod ?? 'eip3009') === 'eip3009' &&
+      Number.isInteger(offer.maxTimeoutSeconds) &&
+      offer.maxTimeoutSeconds <= MAX_VALIDITY_SECONDS &&
       (usdc === undefined || (typeof offer.asset === 'string' && offer.asset.toLowerCase() === usdc.toLowerCase()))
     );
   };
@@ -310,7 +333,7 @@ export function createAgentCommerceClient(options: AgentCommerceOptions): AgentC
     try {
       // Keep discovery requests and signed payments at the configured gateway
       const response = await fetchImpl(url, { ...init, redirect: 'manual', signal: AbortSignal.timeout(TIMEOUT_MS) });
-      return { status: response.status, headers: response.headers, text: await response.text() };
+      return { status: response.status, headers: response.headers, text: await readBody(response) };
     } catch {
       const note = attempt ? MAYBE_SENT : '';
       throw new AgentCommerceError('GATEWAY_UNREACHABLE', `Gateway could not be reached${note}`, undefined, attempt?.id);
@@ -418,7 +441,7 @@ export function createAgentCommerceClient(options: AgentCommerceOptions): AgentC
       // Filter unacceptable offers before x402 selects one
       const accepts = required.accepts.filter(acceptable);
       if (accepts.length === 0) {
-        throw new AgentCommerceError('NETWORK_NOT_ALLOWED', 'Gateway offered no exact USDC payment on an allowed network');
+        throw new AgentCommerceError('NETWORK_NOT_ALLOWED', 'Gateway offered no exact USDC payment that expires within an hour on an allowed network');
       }
       const offered = { ...required, accepts };
       const payload = await x402.createPaymentPayload(offered);

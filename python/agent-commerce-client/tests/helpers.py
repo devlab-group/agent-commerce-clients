@@ -15,6 +15,7 @@ RESPONSE_KEYS = {
     "body",
     "bodyFixture",
     "text",
+    "textBytes",
     "headers",
     "paymentRequired",
     "paymentResponse",
@@ -64,6 +65,8 @@ class Gateway:
             headers["PAYMENT-REQUIRED"] = b64(fixture(spec["paymentRequired"]))
         if "paymentResponse" in spec:
             headers["PAYMENT-RESPONSE"] = b64(fixture(spec["paymentResponse"]))
+        if "textBytes" in spec:
+            return httpx.Response(spec["status"], text="x" * spec["textBytes"], headers=headers)
         if "text" in spec:
             return httpx.Response(spec["status"], text=spec["text"], headers=headers)
         body = fixture(spec["bodyFixture"]) if "bodyFixture" in spec else spec.get("body")

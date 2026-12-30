@@ -47,8 +47,11 @@ _REASON = re.compile(r"[a-z0-9_]{1,64}")
 _TX = re.compile(r"0x[0-9a-fA-F]{64}")
 _UNITS = 1_000_000  # USDC has 6 decimals
 _TIMEOUT = 60.0
+_MAX_BODY = 10 << 20  # bytes in one response
+# A lost reply can block the same call until the payment expires, and the gateway chooses that time
+_MAX_VALIDITY = 3600
 _APPROVALS = ("paid", "always", "never")
-_NO_OFFER = "The gateway offered no exact USDC payment on an allowed network"
+_NO_OFFER = "The gateway offered no exact USDC payment that expires within an hour on an allowed network"
 _MAYBE_SENT = "; a payment may have been sent, repeat the call to check"
 # Function selector for the USDC contract's authorizationState(address authorizer, bytes32 nonce)
 _AUTHORIZATION_STATE = "0xe94a0102"
@@ -164,6 +167,15 @@ def _limit(name: str, value: Any) -> int:
 
 def _usdc(units: int) -> str:
     return format(Decimal(units) / _UNITS, "f")
+
+
+def _valid_url(url: str) -> bool:
+    try:
+        # Reading `port` checks the range before HTTPX parses the URL
+        httpx.URL(url, port=urlsplit(url).port)
+    except (ValueError, httpx.InvalidURL):
+        return False
+    return True
 
 
 def _text(value: Any) -> str:
@@ -333,8 +345,8 @@ def _unreachable(attempt: Attempt | None) -> AgentCommerceError:
     return AgentCommerceError("GATEWAY_UNREACHABLE", message + _MAYBE_SENT, attempt_id=attempt.id)
 
 
-class _Deadline(httpx.AsyncBaseTransport):
-    """Give the request and full response one deadline because HTTPX times each read separately"""
+class _Bounded(httpx.AsyncBaseTransport):
+    """Limit the size of a response and the total time to read it, because HTTPX times each read separately"""
 
     def __init__(self, inner: httpx.AsyncBaseTransport) -> None:
         self._inner = inner
@@ -347,8 +359,18 @@ class _Deadline(httpx.AsyncBaseTransport):
 
     async def _exchange(self, request: httpx.Request) -> httpx.Response:
         response = await self._inner.handle_async_request(request)
-        await response.aread()
-        return response
+        body = bytearray()
+        try:
+            async for chunk in response.aiter_bytes():
+                body += chunk
+                if len(body) > _MAX_BODY:
+                    raise httpx.ReadError("response body is too large", request=request)
+        finally:
+            await response.aclose()
+        # The body is already decoded, and these headers describe the encoded one
+        encoded = ("content-encoding", "content-length", "transfer-encoding")
+        headers = [(name, value) for name, value in response.headers.multi_items() if name not in encoded]
+        return httpx.Response(response.status_code, headers=headers, content=bytes(body))
 
     async def aclose(self) -> None:
         await self._inner.aclose()
@@ -389,11 +411,8 @@ class AgentCommerceClient:
             raise ValueError("gateway_url must be an http or https URL")
         if "?" in gateway_url or "#" in gateway_url:
             raise ValueError("gateway_url must not have a query or a fragment")
-        try:
-            # Reading `parts.port` checks the range before HTTPX parses the URL
-            httpx.URL(gateway_url, port=parts.port)
-        except (ValueError, httpx.InvalidURL):
-            raise ValueError("gateway_url is not a valid URL") from None
+        if not _valid_url(gateway_url):
+            raise ValueError("gateway_url is not a valid URL")
         if signer is None or isinstance(signer, (str, bytes, bytearray)):
             raise TypeError("signer must be a wallet object such as an eth_account account, not a raw private key")
         if not (hasattr(signer, "address") and hasattr(signer, "sign_typed_data")):
@@ -423,8 +442,10 @@ class AgentCommerceClient:
             if network not in networks:
                 raise ValueError("rpc_urls may only list networks that are in networks")
             # Report the network because the RPC URL may contain an API key
-            if not isinstance(url, str) or not _RPC_URL.fullmatch(url):
+            if not isinstance(url, str) or not _RPC_URL.fullmatch(url) or not _valid_url(url):
                 raise ValueError(f"rpc_urls for {network} must be an http or https URL")
+            if urlsplit(url).username or urlsplit(url).password:
+                raise ValueError(f"rpc_urls for {network} must not contain a username or password")
 
         self._base = gateway_url.rstrip("/")
         self._networks = frozenset(networks)
@@ -447,6 +468,8 @@ class AgentCommerceClient:
         if offer.scheme != "exact" or offer.network not in self._networks:
             return False
         if (offer.extra or {}).get("assetTransferMethod") not in (None, "eip3009"):
+            return False
+        if offer.max_timeout_seconds > _MAX_VALIDITY:
             return False
         usdc = _USDC[offer.network]
         return usdc is None or offer.asset.lower() == usdc.lower()
@@ -689,7 +712,7 @@ class AgentCommerceClient:
     ) -> httpx.Response:
         """Use `payment` to handle a new 402 challenge or `attempt` to resend a saved payment"""
         # Disable connection retries in the default transport to avoid replaying payments
-        inner = _Deadline(self._transport or httpx.AsyncHTTPTransport(retries=0))
+        inner = _Bounded(self._transport or httpx.AsyncHTTPTransport(retries=0))
         transport = inner if payment is None else x402_httpx_transport(payment.client, inner)
         headers = {} if body is None else {"Content-Type": "application/json"}
         if attempt:

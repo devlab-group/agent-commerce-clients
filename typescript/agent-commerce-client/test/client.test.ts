@@ -1,6 +1,7 @@
 import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { inspect } from 'node:util';
 import { privateKeyToAccount } from 'viem/accounts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AgentCommerceError, createAgentCommerceClient, memorySpendStore } from '../src/index';
@@ -342,7 +343,7 @@ describe('payment offers', () => {
     const challenge = { ...base, accepts: [{ ...base.accepts[0], scheme: 'upto' }, { ...base.accepts[0], asset: '0x01' }] };
     const mock = scripted([{ status: 402, challenge }]);
     const error = await failure(client({ fetch: mock.fetch, spendStore: store }, limits).invoke('report', {}));
-    expect(error.message).toBe('NETWORK_NOT_ALLOWED: Gateway offered no exact USDC payment on an allowed network');
+    expect(error.message).toBe('NETWORK_NOT_ALLOWED: Gateway offered no exact USDC payment that expires within an hour on an allowed network');
     expect(await store.add(utcDay(), 0n)).toBe(0n);
   });
 
@@ -367,6 +368,16 @@ describe('payment offers', () => {
       expect(await store.add(utcDay(), 0n)).toBe(0n);
     },
   );
+
+  // A string would be appended to the current time instead of added to it
+  it.each(['120', 1.5, null, undefined])('refuses an offer with maxTimeoutSeconds %j before signing', async (maxTimeoutSeconds) => {
+    const store = memorySpendStore();
+    const mock = scripted([{ status: 402, challenge: offer({ maxTimeoutSeconds }) }]);
+    const error = await failure(client({ fetch: mock.fetch, spendStore: store }, limits).invoke('report', {}));
+    expect(error.code).toBe('NETWORK_NOT_ALLOWED');
+    expect(signed(mock.requests)).toHaveLength(0);
+    expect(await store.add(utcDay(), 0n)).toBe(0n);
+  });
 
   it('reports a failed settlement as PAYMENT_FAILED whatever the HTTP status', async () => {
     const mock = scripted([PAY[0]!, { status: 502, body: {}, paymentResponse: 'payment-response-failed.json' }]);
@@ -455,6 +466,33 @@ describe('requests', () => {
       new Response('{}', { status: 200, headers: { 'content-type': 'application/json', 'PAYMENT-RESPONSE': '!!not base64!!' } });
     const result = await client({ fetch: fetch as typeof globalThis.fetch }).invoke('report', {});
     expect(result).toEqual({ status: 200, body: {}, payment: null });
+  });
+
+  const MIB = 1024 * 1024;
+
+  it('returns a reply of exactly 10 MiB whole, with characters split between chunks', async () => {
+    const body = 'é'.repeat(5 * MIB);
+    const bytes = new TextEncoder().encode(body);
+    const chunks = [bytes.slice(0, 1), bytes.slice(1, 4 * MIB), bytes.slice(4 * MIB)];
+    const stream = new ReadableStream({
+      pull: (controller) => (chunks.length ? controller.enqueue(chunks.shift()) : controller.close()),
+    });
+    const fetch = async () => new Response(stream);
+    const result = await client({ fetch: fetch as typeof globalThis.fetch }).invoke('report', {});
+    expect(result.body === body).toBe(true);
+  });
+
+  it.each([200, 402, 500])('drops an endless reply with status %i soon after 10 MiB', async (status) => {
+    let sent = 0;
+    const stream = new ReadableStream({
+      // Stop at 64 MiB to fail instead of filling the memory
+      pull: (controller) => (sent < 64 ? controller.enqueue(new Uint8Array(MIB).fill(120)) : controller.close(), void (sent += 1)),
+    });
+    const fetch = async () => new Response(stream, { status });
+    const error = await failure(client({ fetch: fetch as typeof globalThis.fetch }).invoke('report', {}));
+    expect(error.message).toBe('GATEWAY_UNREACHABLE: Gateway could not be reached');
+    // The stream may prepare one more chunk than the client reads
+    expect(sent).toBeLessThanOrEqual(12);
   });
 
   it('turns a 402 without a payment challenge into a backend error, unpaid', async () => {
@@ -656,10 +694,27 @@ describe('payment attempts', () => {
     expect(() => client({ attemptStore: attemptStore as never })).toThrow(TypeError);
   });
 
-  it.each(['https://', 'ws://secret-api-key', null, 1])('refuses %j as an RPC URL without echoing it', (url) => {
-    const create = () => client({ rpcUrls: { 'eip155:84532': url as never } });
-    expect(create).toThrow(TypeError);
-    expect(create).not.toThrow('secret-api-key');
+  it.each([
+    'https://',
+    'ws://secret-api-key',
+    'https://rpc.example.com/ secret-api-key',
+    'https://rpc.example.com:99999/secret-api-key',
+    'https://user:secret-api-key@rpc.example.com',
+    'https://secret-api-key@rpc.example.com',
+    'https://user:secret-api-key/x@rpc.example.com',
+    null,
+    1,
+  ])('refuses %j as an RPC URL without echoing it', (url) => {
+    let refusal: unknown;
+    try {
+      client({ rpcUrls: { 'eip155:84532': url as never } });
+    } catch (error) {
+      refusal = error;
+    }
+    expect(refusal).toBeInstanceOf(TypeError);
+    expect((refusal as Error).message).toContain('eip155:84532');
+    // Node keeps the URL in a property of its own error, not in the message
+    expect(inspect(refusal)).not.toContain('secret-api-key');
   });
 
   it('saves the attempt before the payment is sent', async () => {

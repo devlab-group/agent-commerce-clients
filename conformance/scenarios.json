@@ -168,6 +168,24 @@
         }
       },
       "expect": "error"
+    },
+    {
+      "name": "rpcUrls with credentials is refused",
+      "config": {
+        "rpcUrls": {
+          "eip155:84532": "https://user:pass@rpc.example.com"
+        }
+      },
+      "expect": "error"
+    },
+    {
+      "name": "rpcUrls that cannot be parsed is refused",
+      "config": {
+        "rpcUrls": {
+          "eip155:84532": "https://rpc.example.com:99999"
+        }
+      },
+      "expect": "error"
     }
   ],
   "discovery": [
@@ -1374,6 +1392,104 @@
           "status": 307
         },
         "spentAfter": "0"
+      }
+    },
+    {
+      "name": "offer that stays valid for more than an hour is never signed",
+      "config": {},
+      "call": {
+        "resource": "report",
+        "input": {
+          "topic": "x"
+        }
+      },
+      "responses": [
+        {
+          "status": 402,
+          "paymentRequired": "payment-required-long-lived.json",
+          "bodyFixture": "payment-required-body.json"
+        }
+      ],
+      "expect": {
+        "requests": 1,
+        "signatures": 0,
+        "error": {
+          "code": "NETWORK_NOT_ALLOWED"
+        },
+        "spentAfter": "0"
+      }
+    },
+    {
+      "name": "offer valid for an hour is chosen over a longer one",
+      "config": {},
+      "call": {
+        "resource": "report",
+        "input": {
+          "topic": "x"
+        }
+      },
+      "responses": [
+        {
+          "status": 402,
+          "paymentRequired": "payment-required-mixed-validity.json",
+          "bodyFixture": "payment-required-body.json"
+        },
+        {
+          "status": 200,
+          "body": {
+            "ok": true
+          },
+          "paymentResponse": "payment-response.json"
+        }
+      ],
+      "expect": {
+        "requests": 2,
+        "signatures": 1,
+        "signedOffer": {
+          "network": "eip155:84532",
+          "amount": "10000",
+          "maxTimeoutSeconds": 3600
+        },
+        "result": {
+          "status": 200,
+          "body": {
+            "ok": true
+          },
+          "payment": "payment-response.json"
+        },
+        "spentAfter": "0.01"
+      }
+    },
+    {
+      "name": "response over 10 MiB is not read to the end",
+      "config": {},
+      "call": {
+        "resource": "report",
+        "input": {
+          "topic": "x"
+        }
+      },
+      "responses": [
+        {
+          "status": 402,
+          "paymentRequired": "payment-required.json",
+          "bodyFixture": "payment-required-body.json"
+        },
+        {
+          "status": 200,
+          "textBytes": 10485761
+        }
+      ],
+      "expect": {
+        "requests": 2,
+        "signatures": 1,
+        "error": {
+          "code": "GATEWAY_UNREACHABLE",
+          "messageContains": [
+            "a payment may have been sent"
+          ]
+        },
+        "spentAfter": "0.01"
       }
     }
   ],
